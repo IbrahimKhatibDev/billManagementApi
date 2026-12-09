@@ -4,9 +4,13 @@
 
 A bill tracking app: an ASP.NET Core Minimal API over PostgreSQL, a Blazor Server
 UI — an overview that opens on what you owe, a grouped bills list you edit in
-place, and a reports page with CSV export — and an integration test suite that
-runs against a real database. Everything runs in Docker, on Apple Silicon and x86
-alike, with no emulation.
+place, a spending ledger, and a reports page with CSV export — and an
+integration test suite that runs against a real database. Everything runs in
+Docker, on Apple Silicon and x86 alike, with no emulation.
+
+The spending ledger records purchases, each with optional line items, filed under
+a fixed set of categories. A bill you mark paid is recorded as spending too, and
+a purchase put on a credit card counts as pending until the card is paid off.
 
 Accounts are per-user: you sign in, and every bill you see, edit or export is
 one of yours. That is enforced by an EF Core global query filter rather than by
@@ -14,8 +18,10 @@ a `WHERE OwnerId = ...` remembered at each call site — see
 [Authentication](./BillsMinimalApi/README.md#authentication).
 
 **Sign in with `demo@billsapp.dev` / `Demo12345`.** The account is seeded on
-first boot and owns the 25 generated bills, so there is something to look at
-before you have created anything. It holds nothing but fake data.
+first boot and owns the 25 generated bills and about 30 generated purchases —
+across several categories, some of them pending — so there is something to look
+at before you have created anything. Its paid bills show up as spending as well.
+It holds nothing but fake data.
 
 ## Architecture
 
@@ -62,8 +68,8 @@ with the same type the server parses it into.
 
 ## The UI
 
-The Blazor app: three pages behind a sidebar that collapses to an icon rail — and,
-in front of all three, a sign-in page. Every page's header carries a Refresh button
+The Blazor app: four pages behind a sidebar that collapses to an icon rail — and,
+in front of all four, a sign-in page. Every page's header carries a Refresh button
 and a Light/Dark switch. The Overview and Reports print the date they are reasoning
 from underneath the title, because every figure on those two pages is cut from it;
 the Bills list has no such date to print, so it says what the grouping is instead.
@@ -74,6 +80,7 @@ Reports carries one control more than the other two, an Export CSV link.
 | Sign in | `/Account/Login` | Email and password, or register a new account — the only pages an anonymous visitor can reach |
 | Overview | `/` | What you owe, said in a sentence; how late it is; a cash-flow timeline; and the late bills in a list you can clear from |
 | Bills | `/bills` | Every bill, grouped by when it falls due, edited in place |
+| Spending | `/spending` | Everything spent, a month at a time: what it came to, what is still pending on credit, where it went by category, and every purchase with its items — searchable by store or item across every month |
 | Reports | `/reports` | Headline figures, paid rate by month, and who you owe — all scoped to a date preset, and exportable as CSV |
 
 ### Sign in
@@ -117,6 +124,31 @@ Selecting rows raises a bulk bar above the list, which marks the lot paid in one
 call:
 
 ![The list filtered to overdue bills, with two selected and the bulk action bar above them](docs/screenshots/bills-overdue.png)
+
+### Spending
+
+<img src="docs/screenshots/spending-phone.png" width="300" alt="The Spending page on a phone: the month's total and what is pending, categories ranked by cost, and the month's purchases">
+
+The page is built for a phone first: it is laid out at 390px, every tap target is
+at least 44px, and the wider layouts are added on top of that. It shows one month
+at a time with two figures, **Spent** and **Pending**, then the categories ranked
+by cost, then the month's purchases, each of which opens to show its items.
+
+A bill you mark paid records an expense of its own, dated the day you paid it,
+and the page shows it as "from bill". It follows the bill's later edits, and it
+can only be changed or removed by changing the bill. A bill ticked as a credit
+card payment records nothing, because the purchases it pays for are already in
+the ledger.
+
+Pending means a purchase that is still on a card. It counts in the month's
+total all the same, because the money is spent. The Pending figure covers every
+month, since what you still owe on your cards does not reset on the 1st.
+
+The search box reaches item names as well as stores, and looks across every month
+rather than the one on screen, so while you are searching the month switcher, the
+figures and the category ranking are hidden.
+
+![The Spending page on a desktop](docs/screenshots/spending.png)
 
 ### Reports
 
@@ -182,7 +214,8 @@ curl -s http://localhost:5131/restapi/BillDtos -H "Authorization: Bearer $TOKEN"
 
 The API applies EF Core migrations on startup, creates the demo account if it is
 missing, and seeds it 25 fake bills if it owns none — so the UI has data on first
-load.
+load. It also seeds the demo account about 30 purchases over the last three
+months if it has none, and records an expense for each of its paid bills.
 
 To stop and **discard the database volume**:
 
@@ -230,21 +263,25 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-398 tests in two projects, split by what they need to run:
+536 tests in two projects, split by what they need to run:
 
-**156 integration tests** covering the full API surface — CRUD, optimistic
+**218 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
-report aggregates, the health probes, the correlation-ID header, CORS, the rate
-limiter and the account lockout, and the auth rules: registration and login, 401
+report aggregates, the expense routes, the rules that turn a paid bill into
+spending, the backfill that does the same for bills paid before the ledger
+existed, the health probes, the correlation-ID header, CORS, the rate limiter
+and the account lockout, and the auth rules: registration and login, 401
 without a token, and one user getting **404** rather than 403 on another user's
 bill for GET, PUT and DELETE alike. 403 would confirm the bill exists, which is a
 thing user B should not be able to learn.
 
-**242 unit tests** over the arithmetic underneath it: the report date presets, the
+**318 unit tests** over the arithmetic underneath it: the report date presets, the
 reports page's derived figures, the query-string writer, the UTC normalisation
-rule, the natural-language bill parser, and the geometry behind every chart — bar
-heights, the timeline's "now" marker, which month labels survive a crowded axis.
+rule, the natural-language bill parser, the spending categories, the decision
+that turns a bill into spending, the month windows, the category ranking, the
+demo purchases, and the geometry behind every chart — bar heights, the timeline's
+"now" marker, which month labels survive a crowded axis.
 These are the parts an integration test cannot see, and the parts that fail
 silently: a bar drawn past its baseline looks like a rendering quirk rather than a
 bug.

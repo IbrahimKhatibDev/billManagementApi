@@ -1,6 +1,6 @@
 # BillsMinimalApi — Backend REST API (Minimal API + .NET 10 + PostgreSQL)
 
-Full CRUD over bills, with DTO mapping, EF Core on PostgreSQL, optimistic
+Full CRUD over bills and a spending ledger of purchases, with DTO mapping, EF Core on PostgreSQL, optimistic
 concurrency, DataAnnotations validation, JWT bearer authentication with per-user
 data isolation, Swagger/OpenAPI docs, and Bogus-based seeding.
 
@@ -30,28 +30,37 @@ BillsMinimalApi/
 │   │                             the ownership query filter, Identity tables
 │   ├── AppDbContextFactory.cs    design-time factory for `dotnet ef`
 │   ├── UtcDateTime.cs            the one definition of "what UTC means" here
-│   └── DbSeeder.cs               the demo account and its 25 Bogus rows
+│   ├── DbSeeder.cs               the demo account, its 25 Bogus bills and purchases
+│   ├── DemoPurchases.cs          the demo account's 30 generated purchases
+│   └── ExpenseBackfill.cs        the SQL the AddExpenses migration runs
 ├── Dtos/
 │   ├── AuthDtos.cs               register/login requests, the token response
-│   └── BillDto.cs                wire contract + validation attributes
+│   ├── BillDto.cs                wire contract + validation attributes
+│   └── ExpenseDto.cs             the expense and its items
 ├── Endpoints/
 │   ├── AuthEndpoints.cs          /auth/register, /auth/login, /auth/me
 │   ├── BillEndPoints.cs          the bills route group
+│   ├── ExpenseEndpoints.cs       the expenses route group
 │   └── HealthEndpoints.cs        /health/live, /health/ready
 ├── Logging/
 │   ├── CorrelationId.cs          the per-request id, and the header allowlist
 │   └── LoggingSetup.cs           Serilog sinks, levels, request logging
-├── Mappers/BillMappers.cs        DTO ⇄ entity
+├── Mappers/                      DTO ⇄ entity, for bills and expenses
 ├── Migrations/                   EF Core migrations (PostgreSQL dialect)
 ├── Models/
 │   ├── AppUser.cs                the Identity user
-│   └── bill.cs                   the entity
+│   ├── bill.cs                   the entity
+│   ├── Expense.cs                a purchase
+│   └── ExpenseItem.cs            one line of a purchase
 ├── Queries/
 │   ├── BillQueryable.cs          composable IQueryable filters, search, sort
-│   └── BillSummaryBuilder.cs     the report aggregates, computed in Postgres
+│   ├── BillSummaryBuilder.cs     the report aggregates, computed in Postgres
+│   ├── ExpenseQueryable.cs       the month window, search, category, pending
+│   └── ExpenseSummaryBuilder.cs  the Spending page's figures
 ├── RateLimiting/
 │   ├── RateLimitOptions.cs       the RateLimiting config section
 │   └── RateLimitSetup.cs         the three limiters and the 429 response
+├── Spending/BillSpending.cs      the rule that turns a paid bill into an expense
 ├── BillsMinimalApi.http          ready-made requests for VS Code / Rider
 └── Program.cs                    DI, migrate-on-startup, middleware
 ```
@@ -59,7 +68,8 @@ BillsMinimalApi/
 The request and response shapes for the list and summary endpoints live in
 `../BillsMinimalApi.Contracts/`, a small class library with no dependencies that
 this project and the Blazor UI both reference. Putting `BillQuery`,
-`PagedResult<T>`, `BillSummary` and `ReportRange` there means the client builds
+`PagedResult<T>`, `BillSummary` and `ReportRange` there — and, for the ledger,
+`ExpenseQuery`, `ExpenseSummary` and `SpendingCategory` — means the client builds
 its query string with the same type the server parses it into, so the two cannot
 drift apart silently.
 
@@ -317,7 +327,7 @@ and is public; outside Development a missing key is a startup failure.
 ### The demo account
 
 `DbSeeder` creates `demo@billsapp.dev` / `Demo12345` if it does not exist and
-gives it the 25 generated bills. The credentials are published on purpose: a
+gives it the 25 generated bills and about 30 generated purchases. The credentials are published on purpose: a
 deployed demo nobody can get into is a link, not a demo. It is an ordinary
 account with no elevated rights, holding nothing but fake data.
 
@@ -746,6 +756,105 @@ group.MapDelete("/{id:long}", async (long id, AppDbContext db) =>
 });
 ```
 
+### Expenses
+
+The spending ledger lives under a second route, with the same conventions as the
+bills: a bearer token is required, every query is scoped to the signed-in user by
+the same global query filter, and somebody else's expense is **404**, never 403.
+
+```
+/restapi/expenses
+```
+
+| Method | Route | What it does |
+|---|---|---|
+| `GET` | `/restapi/expenses` | The expenses for a month, newest first, items included — or, with `search`, a search across every month |
+| `GET` | `/restapi/expenses/summary` | The month's total and purchase count, its per-category totals, and what is pending across every month |
+| `GET` | `/restapi/expenses/{id}` | One expense with its items |
+| `POST` | `/restapi/expenses` | Create an expense; answers 201 with a `Location` |
+| `PUT` | `/restapi/expenses/{id}` | Replace the editable fields and the whole item list; 409 on a stale `version` |
+| `DELETE` | `/restapi/expenses/{id}` | Delete an expense and its items; 204 |
+| `POST` | `/restapi/expenses/paid` | Mark a set of expenses paid in one call: `{ "ids": [1, 2, 3] }` answers `{ "marked": 2, "skipped": 1 }` |
+
+**The list.** `month` is `yyyy-MM` and defaults to the current UTC month. With
+`search`, the month is ignored: the match is a case-insensitive substring of the
+store **or any item name**, it spans every month, and it returns the newest 200.
+`category` (a member name such as `Groceries`) and `pending=true` filter in both
+modes. As on the bills list, a value that is not recognised falls back to the
+default rather than returning 400. The body is the page and the real size of the
+match, so a client can say "showing the newest 200 of 534":
+
+```json
+{ "items": [ { "id": 41, "merchant": "Corner Grocery", "date": "2026-11-28T00:00:00Z", "total": 64.18, "category": 1, "paid": true, "billId": null, "items": [ { "name": "Whole milk", "amount": 3.49 } ], "version": 1 } ],
+  "totalCount": 1 }
+```
+
+**The summary** is `spent`, `count`, per-category `categories` (unranked — the
+client ranks them), and `pendingTotal` / `pendingCount`. The pending figures
+ignore `month` on purpose: what is still owed on cards does not reset on the 1st.
+Month windows are UTC calendar months.
+
+**Marking paid.** `/paid` takes at most 1000 ids and answers 400 beyond that.
+`skipped` counts ids that were already paid and ids that are not yours, and does
+not say which, because a count of "not found" would confirm that other people's
+ids exist. Each marked expense has its `version` incremented, so a form left open
+on one gets the 409 instead of writing the old status back. It is one call rather
+than a `PUT` per row because a `PUT` has to carry every item.
+
+**Validation** is the same 400 problem document as for bills: `merchant` is
+required and at most 255 characters, `date` is required, `total` must be above
+zero, `category` must be a defined category, and there are at most 200 items,
+each with a required `name` of at most 255 characters. An item's `amount` may be
+negative, for a coupon or a discount line.
+
+#### Categories
+
+`SpendingCategory` is a fixed list: Groceries, Dining, GasTransport, Shopping,
+Household, Health, Entertainment, Travel, Housing, Utilities, Subscriptions,
+Insurance and Other. A bill carries one as well as an expense. On the wire it is
+the enum's number, like every other enum here; in the database it is stored **by
+name**, so reordering or extending the list never re-files a stored row. `Other`
+is `0`, so anything that leaves the category out lands there.
+
+#### How a bill becomes spending
+
+A bill has an expense exactly when it is paid and is **not** ticked as a credit
+card payment (`isCardPayment`) — a card payment settles purchases that are
+already in the ledger, so counting it too would count that money twice. Every
+`POST` and `PUT` on a bill reconciles against that rule, and the bill and its
+expense commit in one `SaveChanges`:
+
+| Change to the bill | Effect on the expense |
+|---|---|
+| Created paid, marked paid, or a card tick removed from a paid bill | One is added, dated today, with the bill's payee, amount and category, and `billId` set |
+| Payee, amount or category edited on a paid bill | The existing one follows; its date is left alone |
+| Marked unpaid, or a card tick added to a paid bill | It is removed |
+| The bill is deleted | It is removed by the foreign-key cascade |
+
+The decision is a pure function (`Spending/BillSpending.cs`), unit tested without
+a database. Bulk "mark paid" from the Bills page is a series of `PUT`s, so it
+goes through the same rule.
+
+An expense a bill recorded is read-only here. `PUT` or `DELETE` on one answers
+**409** — "This was recorded by paying a bill — change the bill instead." — and
+a `billId` sent in a request body is ignored.
+
+#### Migrations
+
+Two migrations add the ledger:
+
+- **`AddBillCategory`** adds `Category` and `IsCardPayment` to `Bills`. Every
+  bill that already exists becomes `Other`, and none is a card payment.
+- **`AddExpenses`** creates the `Expenses` and `ExpenseItems` tables, then
+  backfills an expense for every bill that is already paid and not a card
+  payment. It is dated the bill's **due date**, because nothing recorded when the
+  bill was actually paid, and it is `Other` because every existing bill is. The
+  SQL lives in `Data/ExpenseBackfill.cs` and is skipped for any bill that already
+  has an expense.
+
+The demo seeder runs after the migrations, when there are no bills to backfill,
+so it applies the same rule to the paid bills it creates.
+
 ## Testing
 
 ### Swagger
@@ -770,12 +879,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-398 tests across two projects, split by what they need to run:
+536 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 242 | no | Arithmetic, parsing and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 156 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 318 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 218 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -802,10 +911,12 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-156 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+218 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
-where the behaviour a caller depends on now lives. The rest cover the auth
+where the behaviour a caller depends on now lives. The expense routes have their
+own, along with the bill-to-spending rules and the backfill, which is run against
+arranged data. The rest cover the auth
 rules: registration and login, 401 without a bearer token, and one user getting
 **404** rather than 403 on another user's bill — for GET, PUT and DELETE alike,
 since a 403 on any one of the three would confirm the row exists — plus the
@@ -842,6 +953,11 @@ At startup the seeder creates the demo account if it is missing, then gives it
 25 fake bills if it owns none, using [Bogus](https://github.com/bchavez/Bogus).
 Due dates are spread from five months back to one month ahead so the dashboard's
 monthly chart has something real to plot.
+
+The demo account also gets about 30 generated purchases over the last three
+months, in a spread of categories, some with items and a few pending, and an
+expense for each of its paid bills. Without them the Spending page would open
+empty. They are seeded only when the account has no purchases of its own.
 
 The condition is "if the demo user owns none", not "if the table is empty" —
 otherwise a single bill created by anyone would suppress seeding for everybody.
