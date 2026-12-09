@@ -60,6 +60,16 @@
                         <span class="tag">from bill</span>
                     }
 
+                    @* Says only that there is a receipt to look at. The photos
+                       themselves are in the form the row opens. *@
+                    @if (expense.PhotoIds.Length > 0)
+                    {
+                        <span class="has-receipt" title="Has a receipt photo">
+                            <Icon Name="receipt" Size="14" />
+                            <span class="visually-hidden">Has a receipt photo</span>
+                        </span>
+                    }
+
                     @if (expense.Items.Count > 0)
                     {
                         <button type="button"

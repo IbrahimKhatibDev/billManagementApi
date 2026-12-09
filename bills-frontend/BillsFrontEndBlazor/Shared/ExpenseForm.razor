@@ -52,6 +52,89 @@
                     }
                     else
                     {
+                        @* A receipt that was just scanned: its photos, straight
+                           from memory, and what to make of the reading. *@
+                        @if (ScannedPhotos is { Count: > 0 } scanned)
+                        {
+                            <ul class="receipt-photos">
+                                @for (var i = 0; i < scanned.Count; i++)
+                                {
+                                    var number = i + 1;
+
+                                    <li @key="scanned[i]">
+                                        <img src="@scanned[i].ThumbnailUrl" alt="Photo @number of the receipt" />
+                                    </li>
+                                }
+                            </ul>
+                        }
+
+                        @if (Reading is { } reading)
+                        {
+                            @if (reading.Readable)
+                            {
+                                <p class="scan-lead">Read from your receipt — check it before saving.</p>
+
+                                @if (!string.IsNullOrWhiteSpace(reading.Note))
+                                {
+                                    <p class="scan-note">@reading.Note</p>
+                                }
+                            }
+                            else
+                            {
+                                <p class="scan-lead">@(reading.Note ?? ReceiptReadings.CouldNotRead)</p>
+                                <p class="scan-note">Type it in below — the photos are kept with the expense.</p>
+                            }
+
+                            @* A warning, not a block: two shops on one day can
+                               come to the same total. Names the newest match. *@
+                            @if (reading.PossibleDuplicates.FirstOrDefault() is { } duplicate)
+                            {
+                                <p class="scan-warning" role="status">
+                                    <Icon Name="warning" Size="16" Class="me-1" />
+                                    You may already have this: @duplicate.Merchant, @duplicate.Date.ToString("MMM d"), @duplicate.Total.ToString("C").
+                                </p>
+                            }
+                        }
+
+                        @* A saved expense's photos, through this app's own
+                           /receipt-photo endpoint. Tapping one opens it full
+                           size in a new tab; the bin asks before it deletes. *@
+                        @if (!IsNew && Model.PhotoIds.Length > 0)
+                        {
+                            <ul class="receipt-photos">
+                                @for (var i = 0; i < Model.PhotoIds.Length; i++)
+                                {
+                                    var photoId = Model.PhotoIds[i];
+                                    var number = i + 1;
+
+                                    <li @key="photoId">
+                                        <a href="receipt-photo/@photoId" target="_blank" rel="noopener"
+                                           title="Open photo @number full size">
+                                            <img src="receipt-photo/@photoId" alt="Photo @number of the receipt" loading="lazy" />
+                                        </a>
+                                        <button type="button" class="drop" aria-label="Delete photo @number"
+                                                disabled="@Saving" @onclick="@(() => _confirmingPhotoId = photoId)">
+                                            <Icon Name="trash" Size="16" />
+                                        </button>
+                                    </li>
+                                }
+                            </ul>
+
+                            @if (_confirmingPhotoId is { } doomed && Model.PhotoIds.Contains(doomed))
+                            {
+                                <div class="photo-confirm">
+                                    <span>Delete photo @(Array.IndexOf(Model.PhotoIds, doomed) + 1)?</span>
+                                    <button type="button" class="btn btn-secondary" @onclick="@(() => _confirmingPhotoId = null)">
+                                        Keep it
+                                    </button>
+                                    <button type="button" class="btn btn-danger" disabled="@Saving"
+                                            @onclick="@(() => DeletePhotoAsync(doomed))">
+                                        Delete
+                                    </button>
+                                </div>
+                            }
+                        }
+
                         <div class="mb-3">
                             <label class="form-label" for="expense-merchant">Store</label>
                             <InputText id="expense-merchant" class="form-control" autocomplete="off"
@@ -204,7 +287,26 @@
     [Parameter]
     public EventCallback OnDelete { get; set; }
 
+    /// <summary>The photos of a receipt that was just scanned, shown above
+    /// the fields. Null for an expense typed in by hand, and when editing.</summary>
+    [Parameter]
+    public IReadOnlyList<ScannedPhoto>? ScannedPhotos { get; set; }
+
+    /// <summary>What was read from <see cref="ScannedPhotos"/>: the form says
+    /// it was filled from a receipt, passes on the model's note, and warns of
+    /// a possible duplicate. Null when nothing was scanned.</summary>
+    [Parameter]
+    public ReceiptReading? Reading { get; set; }
+
+    /// <summary>Delete one of a saved expense's photos, by id. The page does
+    /// it and takes the id out of <c>Model.PhotoIds</c>.</summary>
+    [Parameter]
+    public EventCallback<long> OnDeletePhoto { get; set; }
+
     private bool _confirmingDelete;
+
+    /// <summary>The saved photo whose bin was tapped, while the form asks.</summary>
+    private long? _confirmingPhotoId;
 
     private string? _itemsError;
 
@@ -213,6 +315,12 @@
     // A void method rather than an inline Items.Remove: Remove returns bool, and
     // a bool-returning lambda leaves @onclick's delegate overloads ambiguous.
     private void RemoveItem(ExpenseItem item) => Model.Items.Remove(item);
+
+    private Task DeletePhotoAsync(long photoId)
+    {
+        _confirmingPhotoId = null;
+        return OnDeletePhoto.InvokeAsync(photoId);
+    }
 
     /// <summary>
     /// DataAnnotationsValidator checks the top-level fields only, so the items

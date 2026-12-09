@@ -2,7 +2,9 @@ using System.Globalization;
 using BillsFrontEndBlazor.Models;
 using BillsFrontEndBlazor.Services;
 using BillsMinimalApi.Contracts;
+using BillsFrontEndBlazor.Shared;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Forms;
 
 namespace BillsFrontEndBlazor.Pages
 {
@@ -55,6 +57,29 @@ namespace BillsFrontEndBlazor.Pages
         /// <summary>The form is for an expense a bill recorded: date only.</summary>
         private bool _formFromBill;
         private bool _isSaving;
+
+        /// <summary>The scan sheet. Always rendered, so never null once the
+        /// page is on screen.</summary>
+        private ReceiptScanSheet? _scanSheet;
+
+        /// <summary>Changing it replaces the Scan receipt file input, which is
+        /// the only way to empty one — see ReceiptScanSheet.</summary>
+        private int _scanInputKey;
+
+        /// <summary>The photos behind the form, when it was filled from a
+        /// scan. They are stored once the expense has an id to store them on.</summary>
+        private IReadOnlyList<ScannedPhoto>? _formPhotos;
+
+        /// <summary>What was read from <see cref="_formPhotos"/>.</summary>
+        private ReceiptReading? _formReading;
+
+        /// <summary>Scanned receipts whose expense was saved but whose photos
+        /// were not stored, kept until they are or until they are discarded.</summary>
+        private readonly List<PendingUpload> _pendingUploads = new();
+
+        private bool _isRetryingUpload;
+
+        private sealed record PendingUpload(long ExpenseId, string Merchant, IReadOnlyList<ScannedPhoto> Photos);
 
         private sealed record ExpenseSection(DateTime Month, string Title, List<Expense> Expenses, decimal Total);
 
@@ -396,6 +421,156 @@ namespace BillsFrontEndBlazor.Pages
             _form = new Expense { Date = _today, Paid = true };
             _formIsNew = true;
             _formFromBill = false;
+            _formPhotos = null;
+            _formReading = null;
+        }
+
+        // -- Scanning -----------------------------------------------------------------
+
+        private async Task OnScanFilesChosenAsync(InputFileChangeEventArgs e)
+        {
+            DisarmPaid();
+
+            if (_scanSheet is not null)
+            {
+                await _scanSheet.AddFilesAsync(e);
+            }
+
+            _scanInputKey++;
+        }
+
+        /// <summary>
+        /// The add-expense form, filled from a reading. A value the model could
+        /// not read is left as a new expense has it — today, no store, no
+        /// total, Other — and when nothing was read at all the form is simply
+        /// empty, with the photos and the reason above it. Paid is ticked: a
+        /// receipt in hand is money already gone.
+        /// </summary>
+        private void OpenScanned(ReceiptScan scan)
+        {
+            DisarmPaid();
+
+            var reading = scan.Reading;
+
+            _form = new Expense
+            {
+                Merchant = reading.Merchant ?? string.Empty,
+                Date = reading.Date ?? _today,
+                Total = reading.Total ?? 0m,
+                Category = reading.Category,
+                Paid = true,
+                Items = reading.Items
+                    .Select(i => new ExpenseItem { Name = i.Name, Amount = i.Amount })
+                    .ToList(),
+            };
+
+            _formIsNew = true;
+            _formFromBill = false;
+            _formPhotos = scan.Photos;
+            _formReading = reading;
+        }
+
+        /// <summary>
+        /// Stores a scanned receipt's photos on the expense just created from
+        /// it. On failure the expense stays and the photos stay in memory, in
+        /// a notice with Try again. Returns whether they were stored.
+        /// </summary>
+        private async Task<bool> StorePhotosAsync(long? expenseId, string merchant, IReadOnlyList<ScannedPhoto> photos)
+        {
+            if (expenseId is { } id)
+            {
+                var result = await Expenses.UploadPhotosAsync(id, photos);
+
+                if (result.Success)
+                {
+                    return true;
+                }
+
+                _pendingUploads.Add(new PendingUpload(id, merchant, photos));
+            }
+
+            Toasts.ShowError("Saved, but the photos couldn't be stored");
+            return false;
+        }
+
+        /// <summary>The upload only: the expense is already saved.</summary>
+        private async Task RetryUploadAsync(PendingUpload pending)
+        {
+            if (_isRetryingUpload)
+            {
+                return;
+            }
+
+            _isRetryingUpload = true;
+
+            try
+            {
+                var result = await Expenses.UploadPhotosAsync(pending.ExpenseId, pending.Photos);
+
+                if (result.Success)
+                {
+                    _pendingUploads.Remove(pending);
+                    Toasts.ShowSuccess($"Photos stored with {pending.Merchant}");
+                    await LoadAsync();
+                }
+                else if (result.IsNotFound)
+                {
+                    // Deleted since. There is nothing left to put them on.
+                    _pendingUploads.Remove(pending);
+                    Toasts.ShowError("That expense no longer exists, so its photos were dropped.");
+                }
+                else
+                {
+                    Toasts.ShowError("The photos still couldn't be stored. Is the API running?");
+                }
+            }
+            finally
+            {
+                _isRetryingUpload = false;
+            }
+        }
+
+        // A void method rather than an inline List.Remove — see ExpenseForm's RemoveItem.
+        private void DiscardUpload(PendingUpload pending) => _pendingUploads.Remove(pending);
+
+        private async Task DeleteFormPhotoAsync(long photoId)
+        {
+            if (_form is not { } form || _isSaving)
+            {
+                return;
+            }
+
+            _isSaving = true;
+
+            try
+            {
+                var result = await Expenses.DeletePhotoAsync(photoId);
+
+                // Already gone is the state the tap asked for.
+                if (result.Success || result.IsNotFound)
+                {
+                    form.PhotoIds = form.PhotoIds.Where(id => id != photoId).ToArray();
+
+                    // The row behind the form, so its receipt icon is right
+                    // without a reload. Deleting a photo does not touch the
+                    // expense's version, so the form can still be saved.
+                    if (_list.Items.FirstOrDefault(e => e.Id == form.Id) is { } row)
+                    {
+                        row.PhotoIds = form.PhotoIds.ToArray();
+                    }
+
+                    Toasts.ShowSuccess("Photo deleted");
+                    return;
+                }
+
+                Toasts.ShowError(result.Status == System.Net.HttpStatusCode.Unauthorized
+                    ? "Your session has expired. Reload the page to sign in again."
+                    : "Could not delete the photo. Is the API running?");
+            }
+            finally
+            {
+                _isSaving = false;
+            }
         }
 
         private void OpenEdit(Expense expense)
@@ -404,6 +579,8 @@ namespace BillsFrontEndBlazor.Pages
 
             _form = expense.Copy();
             _formIsNew = false;
+            _formPhotos = null;
+            _formReading = null;
 
             // A bill's expense follows the bill: the form offers its date only.
             _formFromBill = expense.IsFromBill;
@@ -413,6 +590,8 @@ namespace BillsFrontEndBlazor.Pages
         {
             _form = null;
             _formFromBill = false;
+            _formPhotos = null;
+            _formReading = null;
             _isSaving = false;
         }
 
@@ -448,11 +627,23 @@ namespace BillsFrontEndBlazor.Pages
 
                     var monthName = movedTo?.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
 
-                    Toasts.ShowSuccess(_formIsNew
-                        ? monthName is null ? $"Added {form.Merchant}" : $"Added {form.Merchant} to {monthName}"
-                        : fromBill
-                            ? monthName is null ? "Date changed" : $"Date changed — now in {monthName}"
-                            : monthName is null ? "Expense updated" : $"Expense moved to {monthName}");
+                    // Save, then upload: the photos need the expense's id. If
+                    // they cannot be stored the expense is kept — it exists
+                    // once — and StorePhotosAsync has said so in place of the
+                    // toast below.
+                    var photosStored = !_formIsNew
+                        || _formPhotos is not { Count: > 0 } photos
+                        || await StorePhotosAsync(result.CreatedId, form.Merchant, photos);
+
+                    if (photosStored)
+                    {
+                        Toasts.ShowSuccess(_formIsNew
+                            ? monthName is null ? $"Added {form.Merchant}" : $"Added {form.Merchant} to {monthName}"
+                            : fromBill
+                                ? monthName is null ? "Date changed" : $"Date changed — now in {monthName}"
+                                : monthName is null ? "Expense updated" : $"Expense moved to {monthName}");
+                    }
+
                     CloseForm();
                     await LoadAsync();
                     return;
