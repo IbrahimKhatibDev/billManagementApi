@@ -5,6 +5,7 @@ using BillsMinimalApi.Mappers;
 using BillsMinimalApi.Models;
 using BillsMinimalApi.Parsing;
 using BillsMinimalApi.Queries;
+using BillsMinimalApi.Spending;
 using Microsoft.EntityFrameworkCore;
 
 namespace BillsMinimalApi.Endpoints
@@ -119,6 +120,11 @@ namespace BillsMinimalApi.Endpoints
                 // reach the identity column. See BillMapper for why.
                 var entity = BillMapper.ToNewEntity(dto);
                 db.Bills.Add(entity);
+
+                // A bill can be created already paid, and then it is spending
+                // from the start. Same SaveChanges, so both rows or neither.
+                await BillSpending.ReconcileAsync(db, entity, UtcDateTime.Today);
+
                 await db.SaveChangesAsync();
 
                 return Results.Created($"/restapi/BillDtos/{entity.Id}", BillMapper.ToDto(entity));
@@ -144,6 +150,11 @@ namespace BillsMinimalApi.Endpoints
                 // is what makes the check real.
                 db.Entry(existing).Property(b => b.Version).OriginalValue = dto.Version;
                 existing.Version = dto.Version + 1;
+
+                // Every paid-status change reaches the server through this route
+                // or POST — the Bills page's bulk "mark paid" is a series of
+                // these — so this is the one place spending is kept in step.
+                await BillSpending.ReconcileAsync(db, existing, UtcDateTime.Today);
 
                 try
                 {
