@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Anthropic;
 using Anthropic.Exceptions;
 using Anthropic.Models.Beta.Messages;
@@ -24,15 +25,20 @@ public sealed class ClaudeReceiptReader : IReceiptReader
     private readonly AnthropicClient _client;
     private readonly string _model;
     private readonly ILogger<ClaudeReceiptReader> _logger;
+    private readonly TimeSpan _timeout;
 
+    /// <param name="timeout">For tests that need a short wait; the container
+    /// leaves it out and gets <see cref="Timeout"/>.</param>
     public ClaudeReceiptReader(
         AnthropicClient client,
         IOptions<ReceiptOptions> options,
-        ILogger<ClaudeReceiptReader> logger)
+        ILogger<ClaudeReceiptReader> logger,
+        TimeSpan? timeout = null)
     {
         _client = client;
         _model = options.Value.Model;
         _logger = logger;
+        _timeout = timeout ?? Timeout;
     }
 
     public async Task<ReceiptReaderResult> ReadAsync(
@@ -40,7 +46,7 @@ public sealed class ClaudeReceiptReader : IReceiptReader
         CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(Timeout);
+        deadline.CancelAfter(_timeout);
 
         BetaMessage response;
 
@@ -48,7 +54,7 @@ public sealed class ClaudeReceiptReader : IReceiptReader
         {
             response = await _client.Beta.Messages.Create(ReceiptRequest.Build(_model, images), deadline.Token);
         }
-        catch (Exception ex) when (ex is AnthropicException or HttpRequestException or OperationCanceledException)
+        catch (Exception ex) when (ex is AnthropicException or HttpRequestException or JsonException or OperationCanceledException)
         {
             // The caller went away: nobody is waiting for an answer.
             cancellationToken.ThrowIfCancellationRequested();
@@ -58,10 +64,12 @@ public sealed class ClaudeReceiptReader : IReceiptReader
             // cancellation or an I/O failure.
             if (deadline.IsCancellationRequested)
             {
-                _logger.LogWarning("Receipt read timed out after {Seconds} s", Timeout.TotalSeconds);
+                _logger.LogWarning("Receipt read timed out after {Seconds} s", _timeout.TotalSeconds);
                 return ReceiptReaderResult.Failed(TimedOutMessage);
             }
 
+            // A JsonException is a 200 whose body is not JSON at all.
+            //
             // The type, and for an API error the status and the request id,
             // say everything needed to look it up. The message is left out:
             // it can echo parts of the request.
@@ -79,6 +87,22 @@ public sealed class ClaudeReceiptReader : IReceiptReader
             return ReceiptReaderResult.Failed(ReceiptReadings.CouldNotRead);
         }
 
+        // The SDK parses the body lazily, so a body that is not a Messages
+        // response fails here, on first access, rather than in the call above.
+        try
+        {
+            return Interpret(response);
+        }
+        catch (AnthropicException ex)
+        {
+            // The type only: the message can quote the response body.
+            _logger.LogWarning("Receipt read failed: the answer could not be read ({ExceptionType})", ex.GetType().Name);
+            return ReceiptReaderResult.Failed(ReceiptReadings.CouldNotRead);
+        }
+    }
+
+    private static ReceiptReaderResult Interpret(BetaMessage response)
+    {
         string model = response.Model;
         var inputTokens = response.Usage.InputTokens;
         var outputTokens = response.Usage.OutputTokens;
