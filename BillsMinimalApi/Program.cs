@@ -65,7 +65,7 @@ builder.Services.AddAppRateLimiter(builder.Configuration);
 builder.Services.AddSingleton<ReceiptReadLimiter>();
 
 // Whatever reads receipts. See ReceiptSetup.
-builder.Services.AddReceiptReading();
+builder.Services.AddReceiptReading(builder.Configuration);
 
 // CORS for browser callers on another origin. The Blazor app in this repo is
 // not one of them — it is Blazor Server, so its HTTP calls originate inside the

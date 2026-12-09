@@ -44,6 +44,11 @@ services:
       # restarts of the demo stack. It is in source control, so it is public —
       # anything real gets its key from the deployment environment instead.
       Jwt__SigningKey: "dev-only-signing-key-not-for-production-32b+"
+      # Passed through from the shell that runs `docker compose up`, and empty
+      # when that shell has none — in which case receipt reading answers
+      # "isn't set up on this server" and everything else works. Never written
+      # here: a key in this file is a key in source control.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
       - "5131:8080"
     depends_on:
