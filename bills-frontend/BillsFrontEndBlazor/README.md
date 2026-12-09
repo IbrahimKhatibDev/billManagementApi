@@ -329,6 +329,44 @@ spending. Picking a category again unmarks it.
 The page's own buttons, chips, checkboxes and pickers are all at least 44px
 tall.
 
+**Scan receipt** sits beside **Add expense**. It is a `<label>` around an
+`InputFile` (`accept="image/*"`, `multiple`, no `capture`), so the phone offers
+its own Take Photo / Photo Library chooser and there is no script of ours
+involved. What is chosen goes to `ReceiptScanSheet`, which:
+
+- shrinks each photo in the browser with `IBrowserFile.RequestImageFileAsync` —
+  a JPEG of at most 1600px to read and store, and one of 240px for the
+  thumbnail — which is also what turns an iPhone's HEIC into a JPEG
+- shows up to four thumbnails in order, each with an × to drop it, and
+  **Add another photo** while there is room
+- on **Read receipt**, sends them to `POST /restapi/receipts/read` and says
+  "Reading your receipt…" until the reading is back
+
+The reading opens in `ExpenseForm`, the same form **Add expense** uses, with the
+thumbnails above the fields, "Read from your receipt — check it before saving.",
+the model's note if it left one, and a warning when you may already have the
+expense. A receipt that could not be read opens the form empty with the photos
+and the reason. Reading stores nothing, so cancelling at any point leaves
+nothing behind.
+
+Saving creates the expense and then uploads the photos, which stay in the page's
+memory until that succeeds. If the upload fails the expense is kept, and a
+notice above the buttons offers **Try again** — the upload only, never a second
+expense — or **Discard**.
+
+<img src="../../docs/screenshots/receipt-photos-phone.png" width="300" alt="The edit form of a scanned expense on a phone, with its receipt photos above the fields">
+
+An expense with photos shows a receipt icon on its row. Its edit form shows the
+photos; tapping one opens it full size in a new tab, and each has a delete
+button that asks first.
+
+The browser never holds the API token, so an `<img>` cannot point at the API.
+`GET /receipt-photo/{id}` is an endpoint of this app, behind its sign-in cookie:
+it fetches the photo from the API with the signed-in user's token and streams it
+back with the same content type and `Cache-Control: private, no-cache`, because a photo can be deleted and the browser should ask again rather than show it from its cache. It
+is the `/reports/bills.csv` pattern again — a plain request with no circuit,
+whose token comes from `HttpContext.User`.
+
 ![The Spending page on a desktop](../../docs/screenshots/spending.png)
 
 #### Phone first
@@ -488,6 +526,11 @@ bool: the UI has to say something different for "you lost a race, reload" (409,
 which the API returns when the concurrency token is stale), "bad input" (400),
 "it's gone" (404), and "the API is unreachable". A 409 or 404 also triggers a
 refresh, because whatever is on screen is now wrong.
+
+Receipts go through `ExpenseService` too: `ReadReceiptAsync` returns a
+`ReceiptReadResult` whose message for a **429** is "Too many receipts read in the
+last hour — try again later.", and `UploadPhotosAsync` and `DeletePhotoAsync`
+return the same `ExpenseWriteResult` as every other write.
 
 ## 🧩 Tech stack
 

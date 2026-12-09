@@ -224,3 +224,17 @@ header. Thumbnails of saved photos and the full-size view both use it.
 PDF receipts. Adding photos to an existing expense. Scanning now and reviewing later. Telling paid
 from pending by the card printed on the receipt. Cropping or straightening photos. Repeating bills
 (project 3), bank CSV import (project 4) and hosting (project 5, which sets the real API key).
+
+## Decisions made while building (2026-12-09)
+
+The owner settled these during the build. Where one differs from a section above, this section is the one that holds.
+
+- **Upload races.** Storing photos answers 409 ("The expense changed while its photos were being stored — try again.") only for the two failures a race causes: a unique-key collision on a photo's position, and the expense being deleted meanwhile. Any other database failure is logged and is a 500.
+- **Long names.** Store and item names cut at 255 characters never end on half of a two-part character such as an emoji; the cut moves one character earlier.
+- **No upper limit on amounts yet.** The upper bound on a reading's total and item amounts waits for the Hosting project, which sets one limit for every amount in the app.
+- **The reader is tested against a stand-in server.** `ClaudeReceiptReader` has unit tests that send its request to a stub HTTP handler, covering a good answer, a refusal, a timeout, a cut-off answer, an API error and a body that is not JSON. No test calls the model.
+- **Canadian dates.** Receipts here write numeric dates as month/day/year, day/month/year or year/month/day. The model reports the date it read and whether the receipt itself settles the order (a named month, a number above 12, a four-digit year first, a French-language receipt). When it does not, the server takes whichever reading is on or before today and nearest to it. "Today" is the UTC date, which is never behind a Canadian local date. At first the model made that choice itself. In the live read it chose differently for the same photos, so the choice moved into code.
+- **Two decimals.** Every amount in a reading carries exactly two decimal places, so the form shows 83.60, never 83.6.
+- **Photos are not cached.** `GET /restapi/receipt-photos/{id}` and the web app's `/receipt-photo/{id}` send `Cache-Control: private, no-cache` instead of a day's cache, so a deleted photo stops showing at once, even on a phone that had it open.
+- **The live read used sample receipts.** The owner had no receipt photos at hand. The live read ran on four made-up Canadian receipts, photographed in a browser at phone size. Real paper and a phone camera are still to be tried. The results are at the end of the plan.
+- **The phone over home Wi-Fi is deferred.** On the owner's iPhone, over home Wi-Fi, the app's live connection is cut whenever it is quiet for about 7.5 seconds. From the Mac it holds. The owner left this for later. Before the phone is relied on, either the cause is found or the app is made to signal more often than every 15 seconds.

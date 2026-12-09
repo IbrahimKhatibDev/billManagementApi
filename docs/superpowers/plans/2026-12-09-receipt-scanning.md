@@ -5739,3 +5739,23 @@ Use superpowers:finishing-a-development-branch.
 | Testing: manual, with a real key | 9 |
 | Testing: browser at 390, 320, 1280, light and dark | 8, 9 |
 | Docs | 9 |
+
+## Live read results
+
+Run on 2026-12-09 with `claude-sonnet-5-5` (effort low, structured output), through the app in a browser at 390×844 on the owner's Mac, signed in as the demo user. The owner had no receipt photos, so the four receipts are made-up Canadian ones, generated as photos (wood-table background, light gradient, grain, a slight tilt): every store, address and number on them is invented. Real crumpled paper, a real phone camera and the phone's own HEIC-to-JPEG conversion are still unseen. The phone could not be used. Over the owner's home Wi-Fi, the iPhone (Safari and Brave alike) loses the Blazor connection whenever it carries nothing for about 7.5 s ("Rejoin failed" over and over). The same address from the Mac holds steady. The owner deferred that ("folder for now").
+
+| # | Receipt | Photos | Readable | Wrong | Seconds | Input tokens | Output tokens |
+|---|---|---|---|---|---|---|---|
+| 1 | Long grocery receipt (Maple Grove Market, ON, 30 lines + an instant saving), ambiguous date `12/08/26` | 3, overlapping | yes | nothing: store, 2026-12-08, $176.26, Groceries, all 31 lines once each, saving −1.00 | 9.5 | 9,251 | 826 |
+| 2 | Faded restaurant slip with a tip (Queen West Noodle Bar, ON) | 1 | yes | nothing: store, 2026-12-05, $83.60 with the tip, Dining, 6 items. Note: "Receipt text is faded; total of 83.60 includes 11.00 tip added to 72.60 amount." | 2.3 | 4,257 | 226 |
+| 3 | E-receipt screenshot of an order email (Northline Outfitters, BC, GST + PST, promo code) | 1 | yes | nothing: store, 2026-12-03, $191.35, Shopping, 3 items, promo −30.15. Note: "This is an emailed order confirmation, not a printed receipt; the total is in CAD." | 2.0 | 3,329 | 211 |
+| 4 | Bilingual pharmacy receipt (Pharmacie Rivière-Bleue, QC, GST + QST, member price and coupon), ambiguous date `03/12/26` | 1 | yes | nothing: store, 2026-12-03, $59.14, Health, 8 lines, −3.00 and −1.80. Note: "Date 03/12/26 read as day/month/year (French-language receipt), giving 2026-12-03." | 2.4 | 4,257 | 296 |
+| 5 | Receipt 1 again, after saving it | 3 | yes | **date**: 2026-08-12 instead of 2026-12-08. Note: "Date 12/08/26 is ambiguous; read as day/month/year (2026-08-12) since December 8 2026 is also before today, so Aug 12 is not nearest — please verify." So no duplicate warning (its window is ±3 days) | 8.4 | 9,251 | 887 |
+| 6 | Receipt 3 again, then saved | 1 | yes | nothing | 1.6 | 3,329 | 145 |
+| 7 | Receipt 3 a third time, after saving it | 1 | yes | nothing. The form showed "You may already have this: Northline Outfitters, Dec 3, $191.35." and Save stayed enabled | 2.2 | 3,329 | 211 |
+
+Every read logged one line of counts, model, duration and readable; nothing else. `grep -i -c` for each store name, an item name, a promo code and two totals came back 0 in both the API's and the web app's logs. The seven reads cost about $0.10 at $2 / $10 per million tokens. The README screenshot `docs/screenshots/receipt-scan-phone.png` is read 1's filled form. The "Try again / Discard" notice (photo upload failing after a save) was not triggered. In the form, amounts appear exactly as the model wrote them, so the same receipt can show `83.6`, `18.0` or `-3.0` one time and `38.00` another.
+
+On `ReceiptRequest.Instructions`: everything but one date came back right. The one date the model got wrong is the case the rule exists for. The same photos of `12/08/26` gave 8 December once and 12 August once. The second time, the model's own note shows the "nearest on or before today" comparison done wrongly, at effort low. Writing more instructions is unlikely to make that comparison reliable. Better to take it away from the model: it reports the date as printed and whether the receipt's own clues settle the order, and the server picks the reading nearest on or before today. That is a new task with its own tests, for the owner to agree to.
+
+The owner agreed to three changes after this read. The server now chooses between day/month and month/day, nearest on or before today (`dateOrderClear` from the model), and the request no longer carries today's date. Every amount in a reading carries two decimal places. Stored photos are sent with `Cache-Control: private, no-cache`. All three were done as Task 10 (9c0d448, edfe565, a5d29b2), outside this plan's numbered tasks.
