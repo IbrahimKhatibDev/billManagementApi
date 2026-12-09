@@ -3,7 +3,7 @@ using BillsMinimalApi.Contracts;
 
 namespace BillsMinimalApi.Models
 {
-    public class Bill
+    public class Bill : IAuditedRecord
     {
         public long Id { get; set; }
 

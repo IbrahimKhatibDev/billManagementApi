@@ -149,18 +149,21 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     /// random rows prove the host boots and nothing else, so tests arrange their
     /// own data.
     /// <para>
-    /// Bills only — the two registered accounts have to outlive this, or the
-    /// tokens handed out in <see cref="InitializeAsync"/> would name users that
-    /// no longer exist. CASCADE is safe for the same reason it is unnecessary:
-    /// it truncates tables holding foreign keys <em>into</em> Bills, and nothing
-    /// does. Bills points at AspNetUsers, not the reverse.
+    /// The bills and the ledger — the two registered accounts have to outlive
+    /// this, or the tokens handed out in <see cref="InitializeAsync"/> would name
+    /// users that no longer exist. All three tables are named explicitly; see the
+    /// comment in the body for why CASCADE is not relied on.
     /// </para>
     /// </summary>
     public async Task ResetAsync()
     {
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await db.Database.ExecuteSqlRawAsync("TRUNCATE \"Bills\" RESTART IDENTITY CASCADE");
+        // All three named rather than left to CASCADE: Expenses points at Bills,
+        // so CASCADE would empty it anyway, but a reset that only works because
+        // of a foreign key is one refactor away from leaving rows behind.
+        await db.Database.ExecuteSqlRawAsync(
+            "TRUNCATE \"Bills\", \"Expenses\", \"ExpenseItems\" RESTART IDENTITY CASCADE");
     }
 
     /// <summary>
@@ -196,6 +199,74 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         return await db.Database.SqlQueryRaw<T>(sql).SingleAsync();
     }
+
+    public async Task ExecuteSqlAsync(string sql)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.ExecuteSqlRawAsync(sql);
+    }
+
+    /// <summary>
+    /// The expense a bill recorded, read past the ownership filter for the same
+    /// reason <see cref="ReadEntityAsync"/> is: there is no request here, so the
+    /// filter would match nothing.
+    /// </summary>
+    public async Task<Expense?> ReadExpenseForBillAsync(long billId)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.Expenses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(e => e.BillId == billId);
+    }
+
+    public async Task<List<Expense>> ReadExpensesAsync()
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.Expenses
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .OrderBy(e => e.Id)
+            .ToListAsync();
+    }
+
+    /// <summary>
+    /// Inserts expenses straight through the DbContext — for arranging more rows
+    /// than it is sensible to POST one by one. There is no current user here, so
+    /// each expense keeps the <see cref="Expense.OwnerId"/> it was built with.
+    /// </summary>
+    public async Task SaveExpensesAsync(params Expense[] expenses)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.Expenses.AddRange(expenses);
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>A purchase owned by the primary test user unless told
+    /// otherwise, ready for <see cref="SaveExpensesAsync"/>.</summary>
+    public Expense Purchase(
+        string merchant,
+        DateTime date,
+        decimal total = 10m,
+        SpendingCategory category = SpendingCategory.Other,
+        bool paid = true,
+        string? ownerId = null,
+        IEnumerable<string>? items = null) => new()
+    {
+        OwnerId = ownerId ?? OwnerId,
+        Merchant = merchant,
+        Date = date,
+        Total = total,
+        Category = category,
+        Paid = paid,
+        Items = (items ?? Enumerable.Empty<string>())
+            .Select((name, index) => new ExpenseItem { Position = index, Name = name, Amount = 1m })
+            .ToList(),
+    };
 
     /// <summary>
     /// Arranges one bill through the API rather than the DbContext, so it takes

@@ -19,6 +19,8 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
     public DbSet<Bill> Bills => Set<Bill>();
 
+    public DbSet<Expense> Expenses => Set<Expense>();
+
     // Last line of defence for the Npgsql "timestamp with time zone" rule — see
     // UtcDateTime for what the rule is and why Unspecified is re-stamped rather
     // than converted. The mappers normalise on the way in, so by the time an
@@ -113,6 +115,72 @@ public class AppDbContext : IdentityDbContext<AppUser>
         bill.Property(b => b.Category)
             .HasConversion<string>()
             .HasMaxLength(32);
+
+        var expense = modelBuilder.Entity<Expense>();
+
+        expense.Property(e => e.Merchant)
+            .IsRequired()
+            .HasMaxLength(255);
+
+        expense.Property(e => e.Total)
+            .HasColumnType("decimal(18,2)");
+
+        expense.Property(e => e.Category)
+            .HasConversion<string>()
+            .HasMaxLength(32);
+
+        expense.Property(e => e.Version)
+            .IsConcurrencyToken();
+
+        expense.Property(e => e.CreateTime)
+            .IsRequired();
+
+        expense.Property(e => e.OwnerId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        // Same constraint-and-cascade relationship Bill has, for the same reason:
+        // the constraint, not a navigation anybody loads.
+        expense.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(e => e.OwnerId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Deleting a bill deletes the spending it recorded — at the database, so
+        // it holds however the bill is deleted.
+        expense.HasOne(e => e.Bill)
+            .WithMany()
+            .HasForeignKey(e => e.BillId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // At most one expense per bill. NULLs are distinct in a Postgres unique
+        // index, so every purchase (BillId null) is unaffected.
+        expense.HasIndex(e => e.BillId)
+            .IsUnique();
+
+        // Every list and summary query is "this user, this month".
+        expense.HasIndex(e => new { e.OwnerId, e.Date });
+
+        // The same fail-closed ownership rule as Bills — see the comment there.
+        expense.HasQueryFilter(e => e.OwnerId == _currentUser.Id);
+
+        expense.Property(e => e.Date).HasConversion(UtcConverter);
+        expense.Property(e => e.CreateTime).HasConversion(UtcConverter);
+        expense.Property(e => e.UpdateTime).HasConversion(NullableUtcConverter);
+
+        expense.OwnsMany(e => e.Items, item =>
+        {
+            item.ToTable("ExpenseItems");
+            item.WithOwner().HasForeignKey("ExpenseId");
+            item.HasKey(i => i.Id);
+
+            item.Property(i => i.Name)
+                .IsRequired()
+                .HasMaxLength(255);
+
+            item.Property(i => i.Amount)
+                .HasColumnType("decimal(18,2)");
+        });
     }
 
     // Every endpoint calls SaveChangesAsync, so overriding only the synchronous
@@ -137,7 +205,9 @@ public class AppDbContext : IdentityDbContext<AppUser>
     {
         var now = DateTime.UtcNow;
 
-        foreach (var entry in ChangeTracker.Entries<Bill>())
+        // IAuditedRecord rather than Bill: expenses carry the same server-owned
+        // columns and need exactly the same rules, and one loop is one rule.
+        foreach (var entry in ChangeTracker.Entries<IAuditedRecord>())
         {
             if (entry.State == EntityState.Added)
             {
@@ -149,7 +219,7 @@ public class AppDbContext : IdentityDbContext<AppUser>
                 // Ownership comes from the token, not the request body. The
                 // seeder runs with no current user and assigns OwnerId itself,
                 // which is why this assigns rather than overwrites
-                // unconditionally — but a bill with neither is a bug worth
+                // unconditionally — but a row with neither is a bug worth
                 // failing on rather than a row the query filter would then hide
                 // from everybody, including whoever created it.
                 if (_currentUser.Id is { } ownerId)
@@ -160,19 +230,18 @@ public class AppDbContext : IdentityDbContext<AppUser>
                 if (string.IsNullOrEmpty(entry.Entity.OwnerId))
                 {
                     throw new InvalidOperationException(
-                        "Cannot insert a Bill with no OwnerId: there is no authenticated "
-                        + "user on this request and none was assigned explicitly.");
+                        $"Cannot insert a {entry.Entity.GetType().Name} with no OwnerId: there is no "
+                        + "authenticated user on this request and none was assigned explicitly.");
                 }
             }
             else if (entry.State == EntityState.Modified)
             {
                 entry.Entity.UpdateTime = now;
 
-                // Ownership is immutable. Nothing currently writes to OwnerId on
-                // an update — BillMapper.ApplyEditableFields does not touch it —
-                // so this guards against a future call site rather than a
-                // present one, and it costs a line.
-                entry.Property(b => b.OwnerId).IsModified = false;
+                // Ownership is immutable. Named by string because the entry is
+                // typed as the interface, and EF resolves the property on the
+                // real entity type either way.
+                entry.Property(nameof(IAuditedRecord.OwnerId)).IsModified = false;
             }
         }
     }
