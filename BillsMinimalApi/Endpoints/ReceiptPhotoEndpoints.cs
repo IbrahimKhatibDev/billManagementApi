@@ -3,6 +3,7 @@ using BillsMinimalApi.Models;
 using BillsMinimalApi.Queries;
 using BillsMinimalApi.Receipts;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace BillsMinimalApi.Endpoints;
 
@@ -82,12 +83,17 @@ public static class ReceiptPhotoEndpoints
             {
                 await db.SaveChangesAsync(cancellationToken);
             }
-            catch (DbUpdateException)
+            catch (DbUpdateException ex) when (ex.InnerException is PostgresException
             {
-                // Two uploads to one expense at once: the unique index on
-                // (ExpenseId, Position) let one in, and the expense being
-                // deleted meanwhile lands here too. Nothing of this request
-                // was stored.
+                SqlState: PostgresErrorCodes.UniqueViolation or PostgresErrorCodes.ForeignKeyViolation
+            })
+            {
+                // Only two failures are the caller's to retry: two uploads to
+                // one expense at once (the unique index on (ExpenseId,
+                // Position) let one in), and the expense being deleted
+                // meanwhile (a foreign-key violation). Nothing of this request
+                // was stored. Any other database failure is not caught here, so
+                // it is logged and answered as a 500.
                 return Results.Conflict("The expense changed while its photos were being stored — try again.");
             }
 

@@ -207,6 +207,51 @@ public class ReceiptPhotoTests : ApiTestBase
     }
 
     [Fact]
+    public async Task Uploads_sent_at_once_to_one_expense_each_store_or_are_told_to_try_again()
+    {
+        var expense = await Fixture.CreateExpenseAsync();
+
+        // Whether these serialise or collide on (ExpenseId, Position) is up to
+        // the timing; either way each answers 201 or 409 and nothing is lost
+        // or doubled.
+        var responses = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
+            Client.PostAsync(Routes.ExpensePhotos(expense.Id), TestPhotos.Jpegs(1))));
+
+        Assert.All(responses, r => Assert.True(
+            r.StatusCode is HttpStatusCode.Created or HttpStatusCode.Conflict,
+            $"Expected 201 or 409 but got {(int)r.StatusCode}."));
+
+        var created = responses.Where(r => r.StatusCode == HttpStatusCode.Created).ToList();
+        Assert.NotEmpty(created);
+
+        foreach (var conflict in responses.Where(r => r.StatusCode == HttpStatusCode.Conflict))
+        {
+            Assert.Contains(
+                "The expense changed while its photos were being stored — try again.",
+                await conflict.Content.ReadAsStringAsync());
+        }
+
+        // Each 201 lists every photo the expense had when it answered, not just
+        // its own, so the photos stored are counted by the 201s: one each. No
+        // 201 can have listed more than ended up stored.
+        var rows = await Fixture.QueryScalarAsync<int>(
+            $"SELECT COUNT(*)::int AS \"Value\" FROM \"ReceiptPhotos\" WHERE \"ExpenseId\" = {expense.Id}");
+        var lists = new List<long[]>();
+        foreach (var response in created)
+        {
+            lists.Add((await response.Content.ReadFromJsonAsync<long[]>())!);
+        }
+
+        Assert.Equal(created.Count, rows);
+        Assert.InRange(rows, 1, ImageUploadRules.MaxPhotos);
+        Assert.True(lists.SelectMany(l => l).Distinct().Count() <= rows);
+
+        // No (ExpenseId, Position) is held twice.
+        Assert.Equal(rows, await Fixture.QueryScalarAsync<int>(
+            $"SELECT COUNT(DISTINCT \"Position\")::int AS \"Value\" FROM \"ReceiptPhotos\" WHERE \"ExpenseId\" = {expense.Id}"));
+    }
+
+    [Fact]
     public async Task Deleting_a_photo_makes_room_for_another_and_positions_stay_within_1_to_4()
     {
         var expense = await Fixture.CreateExpenseAsync();
