@@ -312,3 +312,29 @@ Receipt photos and the model call (project 2). Repeating bills (project 3). CSV 
 matching (project 4). Hosting and production configuration (project 5). Budgets. Editable
 categories. Per-item categories. Spending on Overview or Reports. Refunds (negative totals) —
 project 4 decides how a refund row in a bank export is represented.
+
+## Decided after the final review (2026-12-09)
+
+The whole-branch review raised gaps that touched real money; the owner settled them before merge.
+These override the sections above where they differ.
+
+- **Card payment on existing bills.** A bill row's category picker gains a last choice, **Credit card
+  payment**. Choosing it ticks the bill as a card payment (its category becomes Other); choosing a
+  category again unticks it. The picker keeps the dashed tag's look while ticked. Without this, only a
+  new bill could be a card payment, and every card payment already paid (including those the
+  migration backfilled) counted as spending with no way to correct it. In the new-bill modal, ticking
+  the box resets the category to Other.
+- **The date of a bill-made expense can be changed — only the date.** It still defaults to the day the
+  bill was marked paid. `PUT /restapi/expenses/{id}/date` (body: date and version) changes it; later
+  edits to the bill keep it. The full `PUT` and `DELETE` on a bill-made expense still return 409. On
+  the Spending page a "from bill" row opens a date-only form. Unpaying the bill, or toggling card
+  payment, still removes the expense, so a re-paid bill starts again at today's date.
+- **Saving into another month shows where it went.** After an add, edit or date change in month mode,
+  the page moves to the saved month and the toast names it, so the expense never seems to vanish
+  (which invites adding it twice).
+- **"Today" stays UTC for now.** A configured owner time zone for "today" and month windows belongs to
+  the Hosting project, since it changes the rule for bills too.
+- **Follow-ups, not this branch:** move the backfill SQL into the `AddExpenses` migration itself and add
+  upper bounds to expense totals and item amounts (both before the first hosted deploy); an app-wide
+  pass that brings the phone menu button and the Light/Dark switch to 44px (a restyle of every page,
+  agreed separately).
