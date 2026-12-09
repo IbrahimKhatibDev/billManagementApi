@@ -1,4 +1,5 @@
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Spending;
 using Bogus;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -73,35 +74,51 @@ public static class DbSeeder
         //
         // Two things are going on. The ownership filter reads ICurrentUser,
         // which is null here because startup is not a request — so without
-        // IgnoreQueryFilters this query matches nothing, is therefore always
-        // false, and reseeds 25 bills on every single boot. And once the filter
-        // is off, "are there any bills" is the wrong question: a database with
-        // one registered user's bills in it would leave the demo account empty.
-        if (await db.Bills.IgnoreQueryFilters().AnyAsync(b => b.OwnerId == demo.Id))
+        // IgnoreQueryFilters these queries match nothing and would reseed on
+        // every single boot. And once the filter is off, "are there any rows" is
+        // the wrong question: one registered user's data would leave the demo
+        // account empty.
+        //
+        // Bills and purchases are checked separately, so a database seeded before
+        // the ledger existed still gets its demo purchases on the next boot.
+        if (!await db.Bills.IgnoreQueryFilters().AnyAsync(b => b.OwnerId == demo.Id))
         {
-            return;
+            // CreateTime and Version are stamped by AppDbContext.StampAuditFields,
+            // so they are deliberately absent here. Due dates are spread across
+            // the last five months and the next one so the dashboard's monthly
+            // chart and the table's pager both have real data to work with.
+            //
+            // OwnerId is not stamped: StampAuditFields takes it from the current
+            // user, and there is not one. This is the call site that assignment
+            // is written to leave alone.
+            var bills = new Faker<Bill>()
+                .RuleFor(b => b.OwnerId, _ => demo.Id)
+                .RuleFor(b => b.PayeeName, f => f.Company.CompanyName())
+                .RuleFor(b => b.DueDate, f => f.Date.Between(
+                    DateTime.UtcNow.AddMonths(-5),
+                    DateTime.UtcNow.AddMonths(1)))
+                .RuleFor(b => b.PaymentDue, f => Math.Round(f.Random.Decimal(10, 500), 2))
+                .RuleFor(b => b.Paid, f => f.Random.Bool());
+
+            var fakeBills = bills.Generate(25);
+
+            db.Bills.AddRange(fakeBills);
+
+            // Paid bills are spending. The same rule the bill endpoints apply,
+            // applied by hand because nothing here goes through an endpoint —
+            // and dated the due date, as the backfill dates bills it finds
+            // already paid.
+            db.Expenses.AddRange(fakeBills
+                .Where(BillSpending.ShouldHaveExpense)
+                .Select(b => BillSpending.NewExpense(b, UtcDateTime.Normalize(b.DueDate).Date)));
+
+            await db.SaveChangesAsync();
         }
 
-        // CreateTime and Version are stamped by AppDbContext.StampAuditFields,
-        // so they are deliberately absent here. Due dates are spread across the
-        // last five months and the next one so the dashboard's monthly chart and
-        // the table's pager both have real data to work with.
-        //
-        // OwnerId is not stamped: StampAuditFields takes it from the current
-        // user, and there is not one. This is the call site that assignment is
-        // written to leave alone.
-        var bills = new Faker<Bill>()
-            .RuleFor(b => b.OwnerId, _ => demo.Id)
-            .RuleFor(b => b.PayeeName, f => f.Company.CompanyName())
-            .RuleFor(b => b.DueDate, f => f.Date.Between(
-                DateTime.UtcNow.AddMonths(-5),
-                DateTime.UtcNow.AddMonths(1)))
-            .RuleFor(b => b.PaymentDue, f => Math.Round(f.Random.Decimal(10, 500), 2))
-            .RuleFor(b => b.Paid, f => f.Random.Bool());
-
-        var fakeBills = bills.Generate(25);
-
-        db.Bills.AddRange(fakeBills);
-        await db.SaveChangesAsync();
+        if (!await db.Expenses.IgnoreQueryFilters().AnyAsync(e => e.OwnerId == demo.Id && e.BillId == null))
+        {
+            db.Expenses.AddRange(DemoPurchases.Generate(demo.Id, UtcDateTime.Today));
+            await db.SaveChangesAsync();
+        }
     }
 }
