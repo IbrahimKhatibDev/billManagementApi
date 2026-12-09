@@ -87,3 +87,32 @@
 .modal-footer .btn {
     min-height: 2.75rem;
 }
+
+/* Thumb-sized fields: Bootstrap's .form-control and .form-select are 38px.
+   ::deep because InputText, InputDate and InputSelect render their own
+   elements. */
+.modal-body ::deep .form-control,
+.modal-body ::deep .form-select {
+    min-height: 2.75rem;
+}
+
+/* Bootstrap's close button is 32px; the glyph stays the same size. */
+.modal-header .btn-close {
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+}
+
+/* The Paid row is a 24px label beside a 16px box. Padding makes the row 44px
+   and the label's ::before stretches over all of it, box included, so a tap
+   anywhere on the row toggles the box. */
+.form-check {
+    padding-block: .625rem;
+    position: relative;
+}
+
+.form-check-label::before {
+    content: "";
+    inset: 0;
+    position: absolute;
+}

@@ -162,6 +162,12 @@ button.status::before {
     position: absolute;
 }
 
+/* The toggle's text is 19px tall, so it needs more above and below than the
+   pill's 25px does to reach 44. */
+.items-toggle::before {
+    inset: -.8rem -.35rem;
+}
+
 .items-toggle {
     align-items: center;
     background: none;
@@ -241,8 +247,12 @@ button.status::before {
         box-shadow: -1.25rem 0 0 var(--sunken), 1.25rem 0 0 var(--sunken);
     }
 
+    /* One line is only ~42px tall here: the column reaches past the row's
+       padding so the checkbox's target is still 44px. */
     .pick {
         align-items: center;
+        margin-block: -.55rem;
+        min-height: 2.75rem;
         padding-top: 0;
     }
 

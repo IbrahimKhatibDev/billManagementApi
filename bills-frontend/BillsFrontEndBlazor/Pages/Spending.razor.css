@@ -251,6 +251,17 @@
     opacity: .55;
 }
 
+/* The bulk-delete dialog, at thumb size on a phone. */
+.modal-footer .btn {
+    min-height: 2.75rem;
+}
+
+.modal-header .btn-close {
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+}
+
 /* The wide layout. */
 @container (min-width: 48rem) {
     .page-head {
