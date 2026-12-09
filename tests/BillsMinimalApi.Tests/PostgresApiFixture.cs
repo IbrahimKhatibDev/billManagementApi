@@ -4,9 +4,12 @@ using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Receipts;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Testcontainers.PostgreSql;
 
 namespace BillsMinimalApi.Tests;
@@ -57,6 +60,34 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     /// <summary>Identity id of the user behind <see cref="OtherClient"/>.</summary>
     public string OtherOwnerId { get; private set; } = string.Empty;
 
+    public const string UserEmail = "user-a@tests.local";
+
+    public const string OtherUserEmail = "user-b@tests.local";
+
+    /// <summary>Both test accounts' password — public so a test class with a
+    /// host of its own can sign in to it as either of them.</summary>
+    public const string Password = "Test-Password-1";
+
+    /// <summary>
+    /// What the read route is given instead of a model. One instance for the
+    /// whole run, put back to its default by <see cref="ResetAsync"/>.
+    /// </summary>
+    public FakeReceiptReader ReceiptReader { get; } = new();
+
+    /// <summary>
+    /// A host whose receipt reader is <paramref name="reader"/>. Every host the
+    /// suite builds that can reach the read route goes through this, so no
+    /// test calls a model even on a machine with ANTHROPIC_API_KEY set.
+    /// </summary>
+    public static WebApplicationFactory<Program> WithReceiptReader(
+        WebApplicationFactory<Program> factory,
+        IReceiptReader reader) =>
+        factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IReceiptReader>();
+            services.AddSingleton(reader);
+        }));
+
     public async Task InitializeAsync()
     {
         await _container.StartAsync();
@@ -85,8 +116,9 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("RateLimiting__Global__PermitLimit", "1000000");
         Environment.SetEnvironmentVariable("RateLimiting__Auth__PermitLimit", "1000000");
         Environment.SetEnvironmentVariable("RateLimiting__Ready__PermitLimit", "1000000");
+        Environment.SetEnvironmentVariable("RateLimiting__ReceiptReads__PermitLimit", "1000000");
 
-        _factory = new WebApplicationFactory<Program>();
+        _factory = WithReceiptReader(new WebApplicationFactory<Program>(), ReceiptReader);
 
         // Booting the host runs MigrateAsync() and DbSeeder for real, so the
         // migration and the seeder's UTC handling are exercised on every run
@@ -101,8 +133,8 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         // The API signs with a key generated at startup (Development, no
         // Jwt__SigningKey set), which is exactly why the tokens are minted here
         // from the running host instead of being constructed by the test.
-        (Client, OwnerId) = await RegisterAsync("user-a@tests.local");
-        (OtherClient, OtherOwnerId) = await RegisterAsync("user-b@tests.local");
+        (Client, OwnerId) = await RegisterAsync(UserEmail);
+        (OtherClient, OtherOwnerId) = await RegisterAsync(OtherUserEmail);
     }
 
     private async Task<(HttpClient Client, string UserId)> RegisterAsync(string email)
@@ -110,7 +142,7 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         var response = await AnonymousClient.PostAsJsonAsync("/auth/register", new RegisterRequest
         {
             Email = email,
-            Password = "Test-Password-1",
+            Password = Password,
         });
 
         response.EnsureSuccessStatusCode();
@@ -157,6 +189,8 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     /// </summary>
     public async Task ResetAsync()
     {
+        ReceiptReader.Reset();
+
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         // All four named rather than left to CASCADE: Expenses points at Bills
@@ -397,6 +431,8 @@ public static class Routes
     public const string ReceiptPhotos = "/restapi/receipt-photos";
 
     public static string ExpensePhotos(long expenseId) => $"{Expenses}/{expenseId}/photos";
+
+    public const string ReceiptRead = "/restapi/receipts/read";
 }
 
 /// <summary>

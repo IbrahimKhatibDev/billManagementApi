@@ -39,6 +39,15 @@ public sealed class RateLimitOptions
     /// </summary>
     public WindowOptions Ready { get; set; } = new() { PermitLimit = 60, WindowSeconds = 60 };
 
+    /// <summary>
+    /// Receipt reads, per signed-in user rather than per IP: each one is a
+    /// paid call to a model. Thirty an hour is more receipts than anyone
+    /// collects in an hour and a ceiling of well under a dollar on what a
+    /// runaway client can spend. Enforced by <see cref="ReceiptReadLimiter"/>,
+    /// not by the middleware — see there for why.
+    /// </summary>
+    public WindowOptions ReceiptReads { get; set; } = new() { PermitLimit = 30, WindowSeconds = 3600 };
+
     public sealed class WindowOptions
     {
         public int PermitLimit { get; set; }
