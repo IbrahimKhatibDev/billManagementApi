@@ -219,6 +219,38 @@ public sealed class ReceiptReadingsTests
     }
 
     [Fact]
+    public void A_merchant_is_cut_before_a_two_part_character_rather_than_through_it()
+    {
+        // The emoji's first half sits at index 254, the last place that fits.
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: new string('a', 254) + "😀 and more"));
+
+        Assert.Equal(new string('a', 254), reading.Merchant);
+        Assert.Equal(254, reading.Merchant!.Length);
+        Assert.False(char.IsSurrogate(reading.Merchant[^1]));
+    }
+
+    [Fact]
+    public void An_item_name_is_cut_before_a_two_part_character_rather_than_through_it()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item(new string('b', 254) + "😀 and more", 1m) }));
+
+        var name = Assert.Single(reading.Items).Name;
+        Assert.Equal(new string('b', 254), name);
+        Assert.Equal(254, name.Length);
+        Assert.False(char.IsSurrogate(name[^1]));
+    }
+
+    [Fact]
+    public void A_note_is_cut_before_a_two_part_character_rather_than_through_it()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(note: new string('n', 499) + "😀 and more"));
+
+        Assert.Equal(new string('n', 499), reading.Note);
+        Assert.Equal(499, reading.Note!.Length);
+        Assert.False(char.IsSurrogate(reading.Note[^1]));
+    }
+
+    [Fact]
     public void A_note_longer_than_500_characters_is_cut_to_500()
     {
         var reading = ReceiptReadings.FromRaw(Raw(note: new string('n', 501)));

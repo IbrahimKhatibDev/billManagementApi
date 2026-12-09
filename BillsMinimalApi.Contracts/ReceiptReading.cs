@@ -151,7 +151,16 @@ public static class ReceiptReadings
             return null;
         }
 
-        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength].TrimEnd();
+        if (trimmed.Length <= maxLength)
+        {
+            return trimmed;
+        }
+
+        // Never end on the first half of a two-part character (an emoji, say):
+        // if the cut would, stop one earlier.
+        var length = char.IsHighSurrogate(trimmed[maxLength - 1]) ? maxLength - 1 : maxLength;
+
+        return trimmed[..length].TrimEnd();
     }
 
     private static decimal? Cents(decimal? value) =>
