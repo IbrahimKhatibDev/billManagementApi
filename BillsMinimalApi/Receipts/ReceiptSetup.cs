@@ -1,4 +1,5 @@
 using Anthropic;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace BillsMinimalApi.Receipts;
 
@@ -23,6 +24,8 @@ public static class ReceiptSetup
             services.AddSingleton<IReceiptReader, UnconfiguredReceiptReader>();
             return services;
         }
+
+        services.TryAddSingleton(TimeProvider.System);
 
         // One client for the process: it owns an HttpClient.
         services.AddSingleton(new AnthropicClient { ApiKey = apiKey.Trim() });

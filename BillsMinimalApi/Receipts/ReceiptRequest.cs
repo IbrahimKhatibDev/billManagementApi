@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Anthropic.Models.Beta.Messages;
 using BillsMinimalApi.Contracts;
@@ -31,7 +32,7 @@ public static class ReceiptRequest
 
         merchant: The name of the store or business, as a person would say it ("Corner Grocery", not the legal entity or the branch number).
 
-        date: The date of the purchase, written as YYYY-MM-DD. Read a numeric date as month/day/year unless the receipt makes another order clear, such as a named month or a first number above 12. A two-digit year is in the 2000s. If the receipt shows no year, leave date null.
+        date: The date of the purchase, written as YYYY-MM-DD. Receipts here are Canadian, and a numeric date can be month/day/year, day/month/year or year/month/day. Use what the receipt makes clear first: a named month, a number above 12 (which can only be the day), a four-digit year written first (as in 2026-12-03), or a French-language receipt, which is usually day first. When the order is still unclear, choose the reading that falls on or before today's date, which is given after these instructions, and is nearest to it. A two-digit year is in the 2000s. If the receipt shows no year, leave date null.
 
         total: The amount actually charged, with tax and any tip included and discounts taken off. This is the final total, not the subtotal, and not the cash handed over or the change given. A plain number with no currency sign.
 
@@ -68,12 +69,14 @@ public static class ReceiptRequest
 
     /// <summary>
     /// The request for these photos: each as a base64 image block, in order,
-    /// then the instructions; the answer constrained to <see cref="Schema"/>;
+    /// then the instructions, then today's date, which the instructions refer
+    /// to and which is its own block so that <see cref="Instructions"/> stays
+    /// a constant; the answer constrained to <see cref="Schema"/>;
     /// effort low, because this is reading rather than reasoning.
     /// </summary>
-    public static MessageCreateParams Build(string model, IReadOnlyList<ReceiptImage> images)
+    public static MessageCreateParams Build(string model, IReadOnlyList<ReceiptImage> images, DateOnly today)
     {
-        var content = new List<BetaContentBlockParam>(images.Count + 1);
+        var content = new List<BetaContentBlockParam>(images.Count + 2);
 
         foreach (var image in images)
         {
@@ -88,6 +91,10 @@ public static class ReceiptRequest
         }
 
         content.Add(new BetaTextBlockParam { Text = Instructions });
+        content.Add(new BetaTextBlockParam
+        {
+            Text = $"Today's date is {today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.",
+        });
 
         return new MessageCreateParams
         {

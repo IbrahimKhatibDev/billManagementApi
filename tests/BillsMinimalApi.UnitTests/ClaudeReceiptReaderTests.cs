@@ -4,6 +4,7 @@ using System.Text.Json;
 using Anthropic;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Receipts;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -69,6 +70,11 @@ public sealed class ClaudeReceiptReaderTests
         throw new InvalidOperationException("unreachable");
     }
 
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
     private sealed class CapturingLogger : ILogger<ClaudeReceiptReader>
     {
         public List<string> Lines { get; } = new();
@@ -103,6 +109,7 @@ public sealed class ClaudeReceiptReaderTests
         var reader = new ClaudeReceiptReader(
             client,
             Options.Create(new ReceiptOptions { Model = Model }),
+            new FixedTimeProvider(new DateTimeOffset(2026, 12, 9, 3, 30, 0, TimeSpan.Zero)),
             logger,
             timeout);
 
@@ -142,6 +149,16 @@ public sealed class ClaudeReceiptReaderTests
         Assert.Equal(Model, body.GetProperty("model").GetString());
         Assert.False(body.TryGetProperty("thinking", out _));
         Assert.False(body.TryGetProperty("tool_choice", out _));
+    }
+
+    [Fact]
+    public async Task The_request_carries_todays_date_from_the_time_provider()
+    {
+        var (reader, handler, _) = ReaderFor(_ => Answer(Message(GoodReading)));
+
+        await reader.ReadAsync(new[] { Photo }, CancellationToken.None);
+
+        Assert.Contains("Today's date is 2026-12-09.", Assert.Single(handler.Bodies));
     }
 
     [Fact]
@@ -241,6 +258,20 @@ public sealed class ClaudeReceiptReaderTests
 
         Assert.Contains("AnthropicInvalidDataException", line);
         Assert.DoesNotContain("nope", line);
+    }
+
+    [Fact]
+    public void The_container_builds_the_reader_unambiguously_leaving_the_timeout_at_its_default()
+    {
+        using var provider = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton(Options.Create(new ReceiptOptions()))
+            .AddSingleton(new AnthropicClient { ApiKey = "test-key", BaseUrl = "https://stub.invalid" })
+            .AddSingleton<ClaudeReceiptReader>()
+            .BuildServiceProvider();
+
+        Assert.NotNull(provider.GetRequiredService<ClaudeReceiptReader>());
     }
 
     [Fact]
