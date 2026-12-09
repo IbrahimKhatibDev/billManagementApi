@@ -857,7 +857,7 @@ that could not be read is an answer, not an error:
 `readable` is false when the model could not be used, or read no store, no total
 and no items; `note` then says why ("Couldn't read this receipt.", "Receipt
 reading isn't set up on this server."). `merchant` is trimmed to 255 characters,
-`date` is UTC midnight — and when the receipt's numbers could be day/month or month/day (Canadian receipts use both), the model says so and the server takes the reading on or before today that is nearest to it, `total` and every item's `amount` are rounded to cents and always carry two decimal places, `total` is null below 0.01,
+`date` is UTC midnight — and when the receipt's numbers could be day/month or month/day (Canadian receipts use both), the model says so and the server takes the reading on or before today that is nearest to it, and when both readings are possible it says so in `note` ('The date could also be 2 Jan 2026 — check it.'), `total` and every item's `amount` are rounded to cents and always carry two decimal places, `total` is null below 0.01,
 `category` is `Other` when it was not one of the thirteen, and `items` are capped
 at 200 with unnamed lines dropped and discounts negative.
 `possibleDuplicates` is up to three of your expenses with the same total dated
@@ -970,11 +970,11 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-713 tests across two projects, split by what they need to run:
+728 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 417 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.UnitTests/` | 432 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
 | `../tests/BillsMinimalApi.Tests/` | 296 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second

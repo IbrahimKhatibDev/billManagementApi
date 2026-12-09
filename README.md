@@ -144,7 +144,7 @@ to four photos — the phone offers its camera or its library, and a long receip
 can be taken top to bottom in several — and Claude reads the store, the date,
 the total, a category and the line items. Nothing is saved at that point: the
 reading opens in the same form as **Add expense**, marked as read from a
-receipt, for you to check and correct. A date like 03/12/26, which could be read either way round, is taken as the one on or before today that is nearest to it. A receipt that looks like one you already
+receipt, for you to check and correct. A date like 03/12/26, which could be read either way round, is taken as the one on or before today that is nearest to it. The photos are sent to Anthropic's API to be read; nothing else about you goes with them. A receipt that looks like one you already
 have — the same total within three days — says so, and lets you save anyway.
 
 <img src="docs/screenshots/receipt-scan-phone.png" width="300" alt="The add-expense form on a phone, filled in from a photographed receipt, with the photo above the fields">
@@ -297,7 +297,7 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-713 tests in two projects, split by what they need to run:
+728 tests in two projects, split by what they need to run:
 
 **296 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
@@ -310,7 +310,7 @@ without a token, and one user getting **404** rather than 403 on another user's
 bill for GET, PUT and DELETE alike. 403 would confirm the bill exists, which is a
 thing user B should not be able to learn.
 
-**417 unit tests** over the arithmetic underneath it: the report date presets,
+**432 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
