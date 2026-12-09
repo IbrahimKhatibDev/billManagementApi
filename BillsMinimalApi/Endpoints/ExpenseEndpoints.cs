@@ -84,6 +84,43 @@ public static class ExpenseEndpoints
             return Results.Created($"{Route}/{entity.Id}", ExpenseMapper.ToDto(entity));
         });
 
+        // MARK PAID
+        //
+        // One call for a set, not a PUT per row: a PUT has to carry every item,
+        // and "mark the whole import paid" can be hundreds of rows. Only rows
+        // that are still pending are touched, and each gets its version bumped
+        // so a form left open on one 409s instead of writing the old status back.
+        group.MapPost("/paid", async (MarkPaidRequest request, AppDbContext db, CancellationToken cancellationToken) =>
+        {
+            var ids = (request.Ids ?? new List<long>()).Distinct().ToList();
+
+            if (ids.Count > MarkPaidRequest.MaxIds)
+                return Results.BadRequest($"At most {MarkPaidRequest.MaxIds} expenses at a time.");
+
+            // The ownership filter applies here as everywhere: someone else's id
+            // simply is not found, and lands in Skipped.
+            var pending = await db.Expenses
+                .Where(e => ids.Contains(e.Id) && !e.Paid)
+                .ToListAsync(cancellationToken);
+
+            foreach (var expense in pending)
+            {
+                expense.Paid = true;
+                expense.Version++;
+            }
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Results.Conflict("The data has changed since your last read.");
+            }
+
+            return Results.Ok(new ExpensePaidOutcome(pending.Count, ids.Count - pending.Count));
+        });
+
         // PUT
         group.MapPut("/{id:long}", async (long id, ExpenseDto dto, AppDbContext db) =>
         {
