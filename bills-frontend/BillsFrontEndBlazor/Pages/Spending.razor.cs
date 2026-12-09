@@ -221,6 +221,8 @@ namespace BillsFrontEndBlazor.Pages
 
         private void ToggleExpanded(Expense expense)
         {
+            DisarmPaid();
+
             if (!_expandedIds.Remove(expense.Id))
             {
                 _expandedIds.Add(expense.Id);
@@ -229,6 +231,8 @@ namespace BillsFrontEndBlazor.Pages
 
         private void ToggleSelected(Expense expense)
         {
+            DisarmPaid();
+
             if (expense.IsFromBill)
             {
                 return;
@@ -240,7 +244,11 @@ namespace BillsFrontEndBlazor.Pages
             }
         }
 
-        private void ClearSelection() => _selectedIds.Clear();
+        private void ClearSelection()
+        {
+            DisarmPaid();
+            _selectedIds.Clear();
+        }
 
         /// <summary>The first tap arms the pill ("Paid?"), the second commits —
         /// the bill pill's two-step.</summary>
@@ -256,6 +264,11 @@ namespace BillsFrontEndBlazor.Pages
             return MarkOnePaidAsync(expense);
         }
 
+        /// <summary>
+        /// Also called at the start of every other tap on the page: iOS Safari
+        /// does not focus a button on tap, so the pill's @onblur never fires
+        /// there and an armed pill would stay armed.
+        /// </summary>
         private void DisarmPaid() => _armedPaidId = null;
 
         private async Task MarkOnePaidAsync(Expense expense)
@@ -288,6 +301,8 @@ namespace BillsFrontEndBlazor.Pages
 
         private async Task MarkSelectedPaidAsync()
         {
+            DisarmPaid();
+
             if (_isBulkWriting)
             {
                 return;
@@ -324,7 +339,11 @@ namespace BillsFrontEndBlazor.Pages
             await LoadAsync();
         }
 
-        private void OpenBulkDelete() => _isConfirmingBulkDelete = true;
+        private void OpenBulkDelete()
+        {
+            DisarmPaid();
+            _isConfirmingBulkDelete = true;
+        }
 
         private void CloseBulkDelete() => _isConfirmingBulkDelete = false;
 
@@ -366,6 +385,8 @@ namespace BillsFrontEndBlazor.Pages
 
         private void OpenNew()
         {
+            DisarmPaid();
+
             // _today is midnight UTC, which the API's Normalize hands straight
             // back — DateTime.Today would be local midnight and could land on
             // yesterday. See Bills.razor.cs's OpenCreateModal.
@@ -375,6 +396,8 @@ namespace BillsFrontEndBlazor.Pages
 
         private void OpenEdit(Expense expense)
         {
+            DisarmPaid();
+
             if (expense.IsFromBill)
             {
                 return;
@@ -407,7 +430,20 @@ namespace BillsFrontEndBlazor.Pages
 
                 if (result.Success)
                 {
-                    Toasts.ShowSuccess(_formIsNew ? $"Added {form.Merchant}" : "Expense updated");
+                    // An expense saved into another month would vanish from the
+                    // page: follow it there, and say so.
+                    var movedTo = MonthToFollow(form);
+
+                    if (movedTo is { } month)
+                    {
+                        _month = month;
+                    }
+
+                    var monthName = movedTo?.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+
+                    Toasts.ShowSuccess(_formIsNew
+                        ? monthName is null ? $"Added {form.Merchant}" : $"Added {form.Merchant} to {monthName}"
+                        : monthName is null ? "Expense updated" : $"Expense moved to {monthName}");
                     CloseForm();
                     await LoadAsync();
                     return;
@@ -432,6 +468,21 @@ namespace BillsFrontEndBlazor.Pages
             {
                 _isSaving = false;
             }
+        }
+
+        /// <summary>The month to switch to after saving this expense, or null
+        /// when the page should stay where it is: in search mode (results span
+        /// every month) or when the expense landed in the month on screen.</summary>
+        private DateTime? MonthToFollow(Expense saved)
+        {
+            if (IsSearching || saved.Date is not { } date)
+            {
+                return null;
+            }
+
+            var month = ExpenseQuery.MonthOf(date);
+
+            return month == _month ? null : month;
         }
 
         private async Task DeleteFormExpenseAsync()
