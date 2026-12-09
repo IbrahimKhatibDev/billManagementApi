@@ -262,6 +262,15 @@
     min-width: 2.75rem;
 }
 
+/* The selection bar is shared with the Bills page, where it stays as it is, so
+   the thumb-sized buttons are asked for from here. .spending is an element this
+   page renders itself, which is what lets ::deep reach into the component; the
+   bar's own .actions wrapper keeps this off the dialog's .delete and any other
+   .pay, .delete or .clear on the page. Sizes only. */
+.spending ::deep .bar .actions > button {
+    min-height: 2.75rem;
+}
+
 /* The wide layout. */
 @container (min-width: 48rem) {
     .page-head {

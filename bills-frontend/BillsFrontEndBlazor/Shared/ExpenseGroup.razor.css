@@ -162,10 +162,14 @@ button.status::before {
     position: absolute;
 }
 
-/* The toggle's text is 19px tall, so it needs more above and below than the
-   pill's 25px does to reach 44. */
+/* The toggle's text is 19px tall, so it needs more than the pill's 25px does to
+   reach 44. In the two-line row the store name sits right above it, so the
+   target grows down instead: 6.4px up stops at the foot of the store's line (the
+   toggle has ~2.8px of slack in its own line and the row gap is 4px), and the
+   19.2px down runs through the row's bottom padding and the next row's top
+   padding, ending ~2px short of the next store's line. 6.4 + 19.2 + 19.2 = 44.8. */
 .items-toggle::before {
-    inset: -.8rem -.35rem;
+    inset: -.4rem -.35rem -1.2rem;
 }
 
 .items-toggle {
@@ -259,5 +263,11 @@ button.status::before {
     .status {
         justify-self: stretch;
         text-align: center;
+    }
+
+    /* Everything is on one line here, with nothing above or below the toggle to
+       protect, so the target is centred on it again. */
+    .items-toggle::before {
+        inset: -.8rem -.35rem;
     }
 }
