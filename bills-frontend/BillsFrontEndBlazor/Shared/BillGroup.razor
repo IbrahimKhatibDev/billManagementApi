@@ -44,6 +44,23 @@
                                     new BillEdit(bill, b => b.PayeeName = value)))" />
                 </span>
 
+                @* A card payment has no category worth showing: paying it is
+                   not spending, so the tag says why instead. *@
+                <span class="category">
+                    @if (bill.IsCardPayment)
+                    {
+                        <span class="tag">card payment</span>
+                    }
+                    else
+                    {
+                        <CategoryPicker Value="@bill.Category"
+                                        Label="@($"category for {bill.PayeeName}")"
+                                        Disabled="@BusyIds.Contains(bill.Id)"
+                                        Changed="@(value => OnFieldEdited.InvokeAsync(
+                                            new BillEdit(bill, b => b.Category = value)))" />
+                    }
+                </span>
+
                 <span class="due">
                     <InlineEdit Kind="InlineEditKind.Date"
                                 Display="@DueDateText(bill)"

@@ -55,7 +55,7 @@ header {
     border-top: var(--border-width) solid var(--border);
     display: grid;
     gap: 1rem;
-    grid-template-columns: 1.1rem 1fr 11rem 7rem 5.5rem auto;
+    grid-template-columns: 1.1rem 1fr 9rem 11rem 7rem 5.5rem auto;
     padding: .5rem 0;
 }
 
@@ -113,6 +113,19 @@ header {
 
 .overdue .relative {
     color: var(--late);
+}
+
+.category {
+    min-width: 0;
+}
+
+.tag {
+    border: var(--border-width) dashed var(--border);
+    border-radius: 999px;
+    color: var(--muted);
+    font-size: .72rem;
+    padding: .1rem .55rem;
+    white-space: nowrap;
 }
 
 .amount {
@@ -189,14 +202,15 @@ header {
     .rows li {
         column-gap: .6rem;
         grid-template-areas:
-            "pick payee payee  amount"
-            "pick due   status actions";
+            "pick payee    payee    amount"
+            "pick due      status   actions"
+            "pick category category category";
         grid-template-columns: 1.1rem minmax(0, 1fr) auto auto;
         padding: .6rem 0;
         row-gap: .15rem;
     }
 
-    /* Named in both rows, so it spans them and sits beside the whole row rather
+    /* Named in all three rows, so it spans them and sits beside the whole row rather
        than centred against a box twice its height. */
     .pick {
         align-self: start;
@@ -206,6 +220,11 @@ header {
 
     .payee { grid-area: payee; }
     .due { grid-area: due; }
+
+    .category {
+        grid-area: category;
+        margin-left: -.3rem;
+    }
     .amount { grid-area: amount; }
 
     /* Sized by its own text now. The 5.5rem column it used to fill is gone, and

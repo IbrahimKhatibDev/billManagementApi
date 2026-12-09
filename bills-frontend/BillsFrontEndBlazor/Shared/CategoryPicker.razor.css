@@ -1,0 +1,33 @@
+/* Reads as text until you reach for it — the row is a line of values, not a
+   form — and shows its border on hover and focus like the editable cells
+   beside it. */
+.picker {
+    background: none;
+    border: var(--border-width) solid transparent;
+    border-radius: var(--radius);
+    color: var(--muted);
+    cursor: pointer;
+    font: inherit;
+    font-size: .85rem;
+    max-width: 100%;
+    padding: .15rem .3rem;
+}
+
+.picker:hover:not(:disabled),
+.picker:focus-visible {
+    border-color: var(--border);
+    color: var(--text);
+    outline: none;
+}
+
+.picker:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+/* The options render in the system's own popup; keep them legible in dark
+   mode, where an inherited transparent background would be. */
+.picker option {
+    background: var(--surface);
+    color: var(--text);
+}

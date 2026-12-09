@@ -1,0 +1,37 @@
+@* A category you change where it sits. A native <select> rather than an
+   InlineEdit kind: on a phone it opens the system picker in one tap, where a
+   read-then-edit cell would take two and then fight the picker for focus.
+
+   One-way value plus @onchange, like the Bills row's checkbox: the page owns
+   the write and puts the old value back if the server refuses it. *@
+<select class="picker"
+        aria-label="@Label"
+        title="@Label"
+        disabled="@Disabled"
+        value="@Value"
+        @onchange="OnChangeAsync">
+    @foreach (var category in SpendingCategories.All)
+    {
+        <option value="@category">@category.DisplayName()</option>
+    }
+</select>
+
+@code {
+    [Parameter, EditorRequired]
+    public SpendingCategory Value { get; set; }
+
+    /// <summary>"category for Verizon", not "category".</summary>
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public EventCallback<SpendingCategory> Changed { get; set; }
+
+    private Task OnChangeAsync(ChangeEventArgs e) =>
+        SpendingCategories.TryParse(e.Value?.ToString(), out var category) && category != Value
+            ? Changed.InvokeAsync(category)
+            : Task.CompletedTask;
+}

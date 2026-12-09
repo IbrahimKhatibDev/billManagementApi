@@ -815,12 +815,13 @@ namespace BillsFrontEndBlazor.Pages
                 return;
             }
 
-            // The three editable fields, kept so a refusal can be undone. Cheaper
+            // The editable fields, kept so a refusal can be undone. Cheaper
             // and more honest than reloading: a failed write should leave the page
             // exactly as it was, not as the server last saw it.
             var payee = bill.PayeeName;
             var dueDate = bill.DueDate;
             var amount = bill.PaymentDue;
+            var category = bill.Category;
 
             edit.Apply(bill);
 
@@ -833,6 +834,7 @@ namespace BillsFrontEndBlazor.Pages
                     bill.PayeeName = payee;
                     bill.DueDate = dueDate;
                     bill.PaymentDue = amount;
+                    bill.Category = category;
 
                     Toasts.ShowError(result.ToMessage("update"));
 
