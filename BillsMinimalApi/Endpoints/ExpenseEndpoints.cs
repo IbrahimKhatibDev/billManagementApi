@@ -54,6 +54,16 @@ public static class ExpenseEndpoints
             });
         });
 
+        // GET THE MONTH'S FIGURES
+        group.MapGet("/summary", async (
+            AppDbContext db,
+            CancellationToken cancellationToken,
+            string? month = null) =>
+        {
+            var start = ExpenseQuery.ParseMonth(month, UtcDateTime.Today);
+            return Results.Ok(await ExpenseSummaryBuilder.BuildAsync(db, start, cancellationToken));
+        });
+
         // GET BY ID
         group.MapGet("/{id:long}", async (long id, AppDbContext db, CancellationToken cancellationToken) =>
         {
