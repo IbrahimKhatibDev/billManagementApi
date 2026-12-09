@@ -8,7 +8,10 @@ namespace BillsFrontEndBlazor.Services
 {
     /// <summary>Outcome of one expense write — see <see cref="BillWriteResult"/>
     /// for why a bool is not enough.</summary>
-    public sealed record ExpenseWriteResult(bool Success, HttpStatusCode? Status)
+    /// <param name="CreatedId">The new expense's id, after a successful
+    /// <see cref="ExpenseService.CreateAsync"/> only — what its photos are then
+    /// stored against.</param>
+    public sealed record ExpenseWriteResult(bool Success, HttpStatusCode? Status, long? CreatedId = null)
     {
         public bool IsConflict => Status == HttpStatusCode.Conflict;
 
@@ -42,6 +45,27 @@ namespace BillsFrontEndBlazor.Services
         };
     }
 
+    /// <summary>Outcome of <c>POST /restapi/receipts/read</c>: the reading, or
+    /// the status it failed with. A receipt the model could not read is still
+    /// a success here — the reading says so itself.</summary>
+    public sealed record ReceiptReadResult(ReceiptReading? Reading, HttpStatusCode? Status)
+    {
+        public bool Success => Reading is not null;
+
+        public string ToMessage() => Status switch
+        {
+            HttpStatusCode.TooManyRequests =>
+                "Too many receipts read in the last hour — try again later.",
+            HttpStatusCode.BadRequest =>
+                "Those photos were not accepted. Use up to 4 JPEG, PNG or WebP images.",
+            HttpStatusCode.RequestEntityTooLarge =>
+                "Those photos are too large to send.",
+            HttpStatusCode.Unauthorized =>
+                "Your session has expired. Reload the page to sign in again.",
+            _ => "Could not read the receipt. Is the API running?",
+        };
+    }
+
     /// <summary>Outcome of a batch of expense deletes.</summary>
     public sealed record ExpenseBulkDeleteResult(BulkDeleteOutcome Outcome, HttpStatusCode? FirstFailure)
     {
@@ -69,6 +93,10 @@ namespace BillsFrontEndBlazor.Services
     public class ExpenseService
     {
         private const string Route = "restapi/expenses";
+
+        private const string ReceiptReadRoute = "restapi/receipts/read";
+
+        private const string PhotoRoute = "restapi/receipt-photos";
 
         private readonly HttpClient _http;
         private readonly ApiTokenAccessor _tokens;
@@ -135,8 +163,34 @@ namespace BillsFrontEndBlazor.Services
             }
         }
 
-        public Task<ExpenseWriteResult> CreateAsync(Expense expense, CancellationToken ct = default)
-            => SendAsync(() => _http.PostAsJsonAsync(Route, expense, ct), ct);
+        /// <summary>Creates the expense and, unlike the other writes, reads the
+        /// answer: the new id is what a scanned receipt's photos are stored
+        /// against.</summary>
+        public async Task<ExpenseWriteResult> CreateAsync(Expense expense, CancellationToken ct = default)
+        {
+            await AuthorizeAsync();
+
+            try
+            {
+                using var response = await _http.PostAsJsonAsync(Route, expense, ct);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    return new ExpenseWriteResult(false, response.StatusCode);
+                }
+
+                var created = await response.Content.ReadFromJsonAsync<Expense>(ct);
+                return new ExpenseWriteResult(true, response.StatusCode, created?.Id);
+            }
+            catch (HttpRequestException)
+            {
+                return new ExpenseWriteResult(false, null);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return new ExpenseWriteResult(false, null);
+            }
+        }
 
         public Task<ExpenseWriteResult> UpdateAsync(Expense expense, CancellationToken ct = default)
             => SendAsync(() => _http.PutAsJsonAsync($"{Route}/{expense.Id}", expense, ct), ct);
@@ -150,6 +204,95 @@ namespace BillsFrontEndBlazor.Services
 
         public Task<ExpenseWriteResult> DeleteAsync(long id, CancellationToken ct = default)
             => SendAsync(() => _http.DeleteAsync($"{Route}/{id}", ct), ct);
+
+        /// <summary>
+        /// Has the API read a receipt. Nothing is stored by this: the reading
+        /// fills the form, and only saving the form creates anything. Takes as
+        /// long as the model does — typically 5 to 15 seconds, at most a minute.
+        /// </summary>
+        public async Task<ReceiptReadResult> ReadReceiptAsync(
+            IReadOnlyList<ScannedPhoto> photos, CancellationToken ct = default)
+        {
+            await AuthorizeAsync();
+
+            try
+            {
+                using var form = PhotoForm(photos);
+                using var response = await _http.PostAsync(ReceiptReadRoute, form, ct);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    return new ReceiptReadResult(null, response.StatusCode);
+                }
+
+                var reading = await response.Content.ReadFromJsonAsync<ReceiptReading>(ct);
+                return new ReceiptReadResult(reading, response.StatusCode);
+            }
+            catch (HttpRequestException)
+            {
+                return new ReceiptReadResult(null, null);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return new ReceiptReadResult(null, null);
+            }
+        }
+
+        /// <summary>Stores a scanned receipt's photos on the expense just
+        /// created from it. All of them or none: the API saves them together.</summary>
+        public Task<ExpenseWriteResult> UploadPhotosAsync(
+            long expenseId, IReadOnlyList<ScannedPhoto> photos, CancellationToken ct = default)
+            => SendAsync(
+                async () =>
+                {
+                    using var form = PhotoForm(photos);
+                    return await _http.PostAsync($"{Route}/{expenseId}/photos", form, ct);
+                },
+                ct);
+
+        public Task<ExpenseWriteResult> DeletePhotoAsync(long photoId, CancellationToken ct = default)
+            => SendAsync(() => _http.DeleteAsync($"{PhotoRoute}/{photoId}", ct), ct);
+
+        /// <summary>
+        /// One stored photo, for this app's own <c>/receipt-photo/{id}</c> to
+        /// pass on to the browser — which never holds the API token, so cannot
+        /// ask the API itself. Headers only: the caller streams the body and
+        /// disposes the response. Null when the API cannot be reached.
+        /// </summary>
+        public async Task<HttpResponseMessage?> OpenPhotoAsync(long photoId, CancellationToken ct = default)
+        {
+            await AuthorizeAsync();
+
+            try
+            {
+                return await _http.GetAsync(
+                    $"{PhotoRoute}/{photoId}", HttpCompletionOption.ResponseHeadersRead, ct);
+            }
+            catch (HttpRequestException)
+            {
+                return null;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>The multipart body both photo routes take: every photo
+        /// under the one field name, in order.</summary>
+        private static MultipartFormDataContent PhotoForm(IReadOnlyList<ScannedPhoto> photos)
+        {
+            var form = new MultipartFormDataContent();
+
+            for (var i = 0; i < photos.Count; i++)
+            {
+                var part = new ByteArrayContent(photos[i].Bytes);
+                part.Headers.ContentType = new MediaTypeHeaderValue(photos[i].ContentType);
+                form.Add(part, "photos", $"receipt-{i + 1}.jpg");
+            }
+
+            return form;
+        }
 
         public async Task<ExpensePaidResult> MarkPaidAsync(IReadOnlyCollection<long> ids, CancellationToken ct = default)
         {
