@@ -101,16 +101,16 @@ public static class BillQueryable
             return bills;
         }
 
-        var pattern = $"%{EscapeLike(search.Trim())}%";
+        var pattern = LikePattern.Contains(search);
 
         // The three-argument overloads matter: the two-argument ones emit
         // `ESCAPE ''`, which tells Postgres there is no escape character at all,
-        // and the backslashes added by EscapeLike would then be matched as
+        // and the backslashes added by LikePattern would then be matched as
         // literal backslashes while the wildcards they were meant to neutralise
         // went on wildcarding.
         return bills.Where(b =>
-            EF.Functions.ILike(b.PayeeName, pattern, LikeEscape)
-            || EF.Functions.Like(b.Id.ToString(), pattern, LikeEscape));
+            EF.Functions.ILike(b.PayeeName, pattern, LikePattern.EscapeCharacter)
+            || EF.Functions.Like(b.Id.ToString(), pattern, LikePattern.EscapeCharacter));
     }
 
     /// <summary>
@@ -138,19 +138,4 @@ public static class BillQueryable
         Expression<Func<Bill, TKey>> key,
         bool descending) =>
         descending ? bills.OrderByDescending(key) : bills.OrderBy(key);
-
-    /// <summary>A single backslash, passed to LIKE/ILIKE as the escape
-    /// character.</summary>
-    private const string LikeEscape = "\\";
-
-    /// <summary>
-    /// Neutralises the LIKE wildcards so a search for "50%" looks for those
-    /// three characters rather than for anything starting with 50, and "_"
-    /// matches an underscore rather than any single character. Backslashes are
-    /// doubled first, or they would escape the escapes added after them.
-    /// </summary>
-    private static string EscapeLike(string value) => value
-        .Replace("\\", "\\\\")
-        .Replace("%", "\\%")
-        .Replace("_", "\\_");
 }

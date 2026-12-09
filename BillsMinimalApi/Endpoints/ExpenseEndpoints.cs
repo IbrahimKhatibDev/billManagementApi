@@ -1,6 +1,8 @@
+using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.Mappers;
+using BillsMinimalApi.Queries;
 using Microsoft.EntityFrameworkCore;
 
 namespace BillsMinimalApi.Endpoints;
@@ -18,6 +20,39 @@ public static class ExpenseEndpoints
     {
         var group = app.MapGroup(Route)
                        .WithTags("Expenses");
+
+        // GET A MONTH, OR SEARCH EVERY MONTH
+        //
+        // Query values arrive as strings and are parsed by ExpenseQuery, which
+        // falls back rather than refusing — the same contract the bill list keeps.
+        group.MapGet("/", async (
+            AppDbContext db,
+            CancellationToken cancellationToken,
+            string? month = null,
+            string? search = null,
+            string? category = null,
+            string? pending = null) =>
+        {
+            var query = ExpenseQuery.Parse(month, search, category, pending, UtcDateTime.Today);
+
+            var filtered = db.Expenses
+                .AsNoTracking()
+                .ApplyFilters(query);
+
+            var totalCount = await filtered.CountAsync(cancellationToken);
+
+            var ordered = filtered.Newest();
+
+            var rows = query.IsSearch
+                ? await ordered.Take(ExpenseQuery.SearchCap).ToListAsync(cancellationToken)
+                : await ordered.ToListAsync(cancellationToken);
+
+            return Results.Ok(new CappedList<ExpenseDto>
+            {
+                Items = rows.Select(ExpenseMapper.ToDto).ToList(),
+                TotalCount = totalCount,
+            });
+        });
 
         // GET BY ID
         group.MapGet("/{id:long}", async (long id, AppDbContext db, CancellationToken cancellationToken) =>

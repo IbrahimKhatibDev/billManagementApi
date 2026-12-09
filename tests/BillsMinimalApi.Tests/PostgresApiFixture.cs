@@ -337,6 +337,12 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         var url = string.IsNullOrEmpty(query) ? Routes.Summary : $"{Routes.Summary}?{query}";
         return (await (client ?? Client).GetFromJsonAsync<BillSummary>(url))!;
     }
+
+    public async Task<CappedList<ExpenseDto>> GetExpensesAsync(string? query = null, HttpClient? client = null)
+    {
+        var url = string.IsNullOrEmpty(query) ? Routes.Expenses : $"{Routes.Expenses}?{query}";
+        return (await (client ?? Client).GetFromJsonAsync<CappedList<ExpenseDto>>(url))!;
+    }
 }
 
 public static class Routes
