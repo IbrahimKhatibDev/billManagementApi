@@ -39,6 +39,7 @@ public sealed class ReceiptReadingsTests
     [InlineData("2026-12-10", false, "2026-10-12")] // as read it is after today
     [InlineData("2026-09-12", false, "2026-12-09")] // today itself counts as on or before
     [InlineData("2027-01-02", false, "2027-01-02")] // both readings are after today: kept as read
+    [InlineData("2026-10-12", false, "2026-10-12")] // as read it is on or before today, the swapped reading is after it
     [InlineData("2026-12-25", false, "2026-12-25")] // a day above 12 has one reading
     [InlineData("2026-05-05", false, "2026-05-05")] // the same both ways
     [InlineData("2026-08-12", true, "2026-08-12")]
@@ -52,6 +53,94 @@ public sealed class ReceiptReadingsTests
         Assert.Equal(
             expected is null ? null : DateTime.SpecifyKind(DateTime.Parse(expected, CultureInfo.InvariantCulture), DateTimeKind.Utc),
             reading.Date);
+    }
+
+    private const string CouldAlsoBe = "The date could also be ";
+
+    [Fact]
+    public void A_guessed_date_names_the_other_reading_in_the_note()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(date: "2026-08-12", dateOrderClear: false), Today);
+
+        Assert.Equal(new DateTime(2026, 12, 8, 0, 0, 0, DateTimeKind.Utc), reading.Date);
+        Assert.Equal("The date could also be 12 Aug 2026 \u2014 check it.", reading.Note);
+    }
+
+    [Fact]
+    public void A_guessed_date_names_the_other_reading_with_the_month_in_english()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(date: "2026-03-12", dateOrderClear: false), Today);
+
+        Assert.Equal(new DateTime(2026, 12, 3, 0, 0, 0, DateTimeKind.Utc), reading.Date);
+        Assert.EndsWith("The date could also be 12 Mar 2026 \u2014 check it.", reading.Note);
+    }
+
+    [Fact]
+    public void A_guessed_date_sentence_follows_the_models_note_after_one_space()
+    {
+        var reading = ReceiptReadings.FromRaw(
+            Raw(date: "2026-08-12", dateOrderClear: false, note: "Faded at the bottom."), Today);
+
+        Assert.Equal("Faded at the bottom. The date could also be 12 Aug 2026 \u2014 check it.", reading.Note);
+    }
+
+    [Fact]
+    public void A_guessed_date_sentence_always_fits_whole_by_cutting_the_models_note()
+    {
+        var reading = ReceiptReadings.FromRaw(
+            Raw(date: "2026-08-12", dateOrderClear: false, note: new string('x', 500)), Today);
+
+        Assert.True(reading.Note!.Length <= ReceiptReadings.MaxNoteLength);
+        Assert.EndsWith(" The date could also be 12 Aug 2026 \u2014 check it.", reading.Note);
+        Assert.StartsWith("xxx", reading.Note);
+    }
+
+    [Fact]
+    public void Cutting_the_models_note_for_the_date_sentence_never_splits_a_two_part_character()
+    {
+        const string sentence = "The date could also be 12 Aug 2026 \u2014 check it.";
+        var room = ReceiptReadings.MaxNoteLength - sentence.Length - 1;
+        var reading = ReceiptReadings.FromRaw(
+            Raw(date: "2026-08-12", dateOrderClear: false, note: new string('n', room - 1) + "\U0001F600 and more"), Today);
+
+        Assert.Equal(new string('n', room - 1) + " " + sentence, reading.Note);
+        Assert.True(reading.Note!.Length <= ReceiptReadings.MaxNoteLength);
+    }
+
+    [Theory]
+    [InlineData("2026-12-10", false)] // as read it is after today, so there was no choice
+    [InlineData("2026-10-12", false)] // the swapped reading, 10 December, is after today
+    [InlineData("2026-08-12", true)]
+    [InlineData("2026-08-12", null)]
+    [InlineData("2026-12-25", false)] // a day above 12 has one reading
+    [InlineData("2026-05-05", false)] // the same both ways
+    [InlineData("2027-01-02", false)] // both after today
+    public void No_date_sentence_when_there_was_no_real_choice(string read, bool? dateOrderClear)
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(date: read, dateOrderClear: dateOrderClear), Today);
+
+        Assert.Null(reading.Note);
+    }
+
+    [Fact]
+    public void The_other_reading_after_today_gets_no_sentence_even_beside_a_model_note()
+    {
+        var reading = ReceiptReadings.FromRaw(
+            Raw(date: "2026-12-10", dateOrderClear: false, note: "Faded."), Today);
+
+        Assert.Equal(new DateTime(2026, 10, 12, 0, 0, 0, DateTimeKind.Utc), reading.Date);
+        Assert.Equal("Faded.", reading.Note);
+        Assert.DoesNotContain(CouldAlsoBe, reading.Note);
+    }
+
+    [Fact]
+    public void An_unreadable_reading_with_a_guessed_date_keeps_the_could_not_read_note_alone()
+    {
+        var reading = ReceiptReadings.FromRaw(
+            Raw(merchant: null, total: null, items: null, date: "2026-08-12", dateOrderClear: false), Today);
+
+        Assert.False(reading.Readable);
+        Assert.Equal(ReceiptReadings.CouldNotRead, reading.Note);
     }
 
     [Fact]

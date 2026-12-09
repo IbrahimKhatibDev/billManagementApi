@@ -158,6 +158,17 @@ public class ReceiptReadTests : ApiTestBase
 
         Assert.Equal(d, reading.Date);
         Assert.Equal(new[] { "Already saved" }, reading.PossibleDuplicates.Select(p => p.Merchant));
+
+        // The server names the reading it did not choose, but only when that
+        // one is also on or before today: otherwise there was no real choice.
+        if (swapped <= DateTime.UtcNow.Date)
+        {
+            Assert.Contains("The date could also be ", reading.Note);
+        }
+        else
+        {
+            Assert.DoesNotContain("The date could also be ", reading.Note ?? string.Empty);
+        }
     }
 
     // -- No reading ---------------------------------------------------------------

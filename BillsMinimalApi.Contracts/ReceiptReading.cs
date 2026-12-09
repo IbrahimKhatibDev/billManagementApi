@@ -119,10 +119,12 @@ public static class ReceiptReadings
             return Unreadable(null);
         }
 
+        var (date, otherDate) = ResolveDate(ParseDate(raw.Date), raw.DateOrderClear, today);
+
         var reading = new ReceiptReading
         {
             Merchant = Clean(raw.Merchant, MaxNameLength),
-            Date = ResolveDate(ParseDate(raw.Date), raw.DateOrderClear, today),
+            Date = date,
             Total = Cents(raw.Total) is { } total && total >= 0.01m ? total : null,
             Category = SpendingCategories.TryParse(raw.Category, out var category)
                 ? category
@@ -146,8 +148,23 @@ public static class ReceiptReadings
         {
             reading.Note ??= CouldNotRead;
         }
+        else if (otherDate is { } other)
+        {
+            reading.Note = WithDateGuess(raw.Note, other);
+        }
 
         return reading;
+    }
+
+    /// <summary>The model's note followed by the date sentence, within
+    /// <see cref="MaxNoteLength"/>. The model's note is the part that gives way,
+    /// so the sentence always fits whole.</summary>
+    private static string WithDateGuess(string? modelNote, DateTime other)
+    {
+        var sentence = $"The date could also be {other.ToString("d MMM yyyy", CultureInfo.InvariantCulture)} \u2014 check it.";
+        var note = Clean(modelNote, MaxNoteLength - sentence.Length - 1);
+
+        return note is null ? sentence : $"{note} {sentence}";
     }
 
     private static string? Clean(string? value, int maxLength)
@@ -177,17 +194,20 @@ public static class ReceiptReadings
     private static decimal? Cents(decimal? value) =>
         value is { } amount ? Math.Round(amount, 2, MidpointRounding.AwayFromZero) + 0.00m : null;
 
-    private static DateTime? ResolveDate(DateTime? read, bool? orderClear, DateOnly today)
+    /// <summary>The date to use and, when the day and month gave two readings
+    /// that are both on or before today, the one not chosen. That second value
+    /// is what lets the note say the date was a guess.</summary>
+    private static (DateTime? Date, DateTime? Other) ResolveDate(DateTime? read, bool? orderClear, DateOnly today)
     {
         if (read is not { } date || orderClear is not false)
         {
-            return read;
+            return (read, null);
         }
 
         // Only one reading when the day is above 12 or equals the month.
         if (date.Day > 12 || date.Day == date.Month)
         {
-            return read;
+            return (read, null);
         }
 
         var swapped = new DateTime(date.Year, date.Day, date.Month, 0, 0, 0, DateTimeKind.Utc);
@@ -196,10 +216,10 @@ public static class ReceiptReadings
         // Of the readings on or before today, the later one; if neither is, as read.
         return (date <= limit, swapped <= limit) switch
         {
-            (true, true) => date > swapped ? date : swapped,
-            (true, false) => date,
-            (false, true) => swapped,
-            _ => date,
+            (true, true) => date > swapped ? (date, swapped) : (swapped, date),
+            (true, false) => (date, null),
+            (false, true) => (swapped, null),
+            _ => (date, null),
         };
     }
 

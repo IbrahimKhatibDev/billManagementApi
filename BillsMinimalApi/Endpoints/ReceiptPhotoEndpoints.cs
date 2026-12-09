@@ -113,8 +113,8 @@ public static class ReceiptPhotoEndpoints
         // GET ONE PHOTO
         //
         // The only query in the API that reads Bytes. Private, because the
-        // bytes are one user's; a day, because a stored photo never changes —
-        // it can only be deleted.
+        // bytes are one user's; `no-cache`, because a photo can be deleted: the
+        // browser asks again every time rather than showing one from its cache.
         group.MapGet("/{id:long}", async (
             long id,
             AppDbContext db,

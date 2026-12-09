@@ -23,7 +23,7 @@ public sealed class ClaudeReceiptReaderTests
     private static readonly ReceiptImage Photo = new("image/jpeg", new byte[] { 1, 2, 3 });
 
     private const string GoodReading = """
-        {"merchant":"Corner Grocery","date":"2026-12-03","total":47.49,"category":"Groceries","items":[{"name":"Bananas","amount":1.2}],"note":null}
+        {"merchant":"Corner Grocery","date":"2026-12-03","dateOrderClear":false,"total":47.49,"category":"Groceries","items":[{"name":"Bananas","amount":1.2}],"note":null}
         """;
 
     /// <summary>A Messages response with one text block.</summary>
@@ -121,6 +121,7 @@ public sealed class ClaudeReceiptReaderTests
         Assert.NotNull(result.Reading);
         Assert.Equal("Corner Grocery", result.Reading.Merchant);
         Assert.Equal(47.49m, result.Reading.Total);
+        Assert.False(result.Reading.DateOrderClear); // false, not null: the schema's field name binds
         Assert.Equal("claude-sonnet-5-5", result.Model);
         Assert.Equal(1200, result.InputTokens);
         Assert.Equal(80, result.OutputTokens);

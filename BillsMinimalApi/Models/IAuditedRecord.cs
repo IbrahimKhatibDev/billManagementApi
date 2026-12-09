@@ -14,10 +14,12 @@ public interface IOwnedRecord
 
 /// <summary>
 /// An owned row that can also be edited, so it carries a version for
-/// optimistic concurrency and the time of its last change. One pair of
-/// interfaces so that <c>AppDbContext.StampAuditFields</c> stamps bills,
-/// expenses and receipt photos with one loop — two copies of the ownership rule
-/// is one more place for them to drift apart.
+/// optimistic concurrency and the time of its last change. Bills and expenses
+/// are <see cref="IAuditedRecord"/>; receipt photos are <see cref="IOwnedRecord"/>
+/// only, because they are never edited. One pair of interfaces so that
+/// <c>AppDbContext.StampAuditFields</c> stamps all of them with one loop over
+/// <see cref="IOwnedRecord"/> — two copies of the ownership rule is one more
+/// place for them to drift apart.
 /// </summary>
 public interface IAuditedRecord : IOwnedRecord
 {
