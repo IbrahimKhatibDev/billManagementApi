@@ -1,0 +1,235 @@
+using System.Globalization;
+using BillsMinimalApi.Contracts;
+
+namespace BillsMinimalApi.UnitTests;
+
+/// <summary>
+/// The step between what the model said and what the form is filled with. The
+/// model is asked for clean values and usually gives them; these are the rules
+/// that hold when it does not, so a bad reading can never fail a save.
+/// </summary>
+public sealed class ReceiptReadingsTests
+{
+    private static RawReceiptReading Raw(
+        string? merchant = "Corner Grocery",
+        string? date = "2026-12-03",
+        decimal? total = 47.49m,
+        string? category = "Groceries",
+        List<RawReceiptItem>? items = null,
+        string? note = null) => new()
+    {
+        Merchant = merchant,
+        Date = date,
+        Total = total,
+        Category = category,
+        Items = items,
+        Note = note,
+    };
+
+    private static RawReceiptItem Item(string? name, decimal? amount) => new() { Name = name, Amount = amount };
+
+    [Fact]
+    public void A_clean_reading_comes_through_as_it_was_read()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(
+            items: new() { Item("Bananas", 1.20m), Item("Coupon", -1.00m) },
+            note: "Two item prices were unreadable."));
+
+        Assert.True(reading.Readable);
+        Assert.Equal("Corner Grocery", reading.Merchant);
+        Assert.Equal(new DateTime(2026, 12, 3, 0, 0, 0, DateTimeKind.Utc), reading.Date);
+        Assert.Equal(DateTimeKind.Utc, reading.Date!.Value.Kind);
+        Assert.Equal(47.49m, reading.Total);
+        Assert.Equal(SpendingCategory.Groceries, reading.Category);
+        Assert.Equal(new[] { "Bananas", "Coupon" }, reading.Items.Select(i => i.Name));
+        Assert.Equal(-1.00m, reading.Items[1].Amount);
+        Assert.Equal("Two item prices were unreadable.", reading.Note);
+        Assert.Empty(reading.PossibleDuplicates);
+    }
+
+    [Fact]
+    public void The_merchant_is_trimmed_and_cut_to_what_an_expense_allows()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: "  " + new string('a', 300) + "  "));
+
+        Assert.Equal(ReceiptReadings.MaxNameLength, reading.Merchant!.Length);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void A_blank_merchant_is_no_merchant(string? merchant)
+    {
+        Assert.Null(ReceiptReadings.FromRaw(Raw(merchant: merchant)).Merchant);
+    }
+
+    [Theory]
+    [InlineData("47.494", "47.49")]
+    [InlineData("47.495", "47.50")]
+    [InlineData("0.01", "0.01")]
+    public void The_total_is_rounded_to_cents(string read, string expected)
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(total: decimal.Parse(read, CultureInfo.InvariantCulture)));
+
+        Assert.Equal(decimal.Parse(expected, CultureInfo.InvariantCulture), reading.Total);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("0.004")]
+    [InlineData("-12.50")]
+    public void A_total_below_one_cent_is_no_total(string read)
+    {
+        // The expense form refuses anything under 0.01, so a zero here would
+        // only be a field the user has to clear before typing the real one.
+        var reading = ReceiptReadings.FromRaw(Raw(total: decimal.Parse(read, CultureInfo.InvariantCulture)));
+
+        Assert.Null(reading.Total);
+    }
+
+    [Fact]
+    public void A_missing_total_stays_missing()
+    {
+        Assert.Null(ReceiptReadings.FromRaw(Raw(total: null)).Total);
+    }
+
+    [Theory]
+    [InlineData("groceries", SpendingCategory.Groceries)]
+    [InlineData("GasTransport", SpendingCategory.GasTransport)]
+    [InlineData(" Dining ", SpendingCategory.Dining)]
+    [InlineData("Gas & Transport", SpendingCategory.Other)]
+    [InlineData("Pets", SpendingCategory.Other)]
+    [InlineData("3", SpendingCategory.Other)]
+    [InlineData("", SpendingCategory.Other)]
+    [InlineData(null, SpendingCategory.Other)]
+    public void The_category_is_read_by_member_name_and_anything_else_is_Other(
+        string? read, SpendingCategory expected)
+    {
+        Assert.Equal(expected, ReceiptReadings.FromRaw(Raw(category: read)).Category);
+    }
+
+    [Theory]
+    [InlineData("12/03/2026")]
+    [InlineData("2026-13-40")]
+    [InlineData("yesterday")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void A_date_that_is_not_year_month_day_is_no_date(string? read)
+    {
+        Assert.Null(ReceiptReadings.FromRaw(Raw(date: read)).Date);
+    }
+
+    [Fact]
+    public void Lines_with_no_name_are_dropped_and_the_rest_keep_their_order()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(items: new()
+        {
+            Item("Milk", 4.50m),
+            Item(null, 2.00m),
+            Item("   ", 3.00m),
+            Item("  Bread  ", 3.255m),
+        }));
+
+        Assert.Equal(new[] { "Milk", "Bread" }, reading.Items.Select(i => i.Name));
+        Assert.Equal(3.26m, reading.Items[1].Amount);
+    }
+
+    [Fact]
+    public void A_named_line_with_no_price_is_kept_at_zero()
+    {
+        // The name is worth keeping for search; the user can type the price.
+        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item("Smudged line", null) }));
+
+        Assert.Equal(0m, Assert.Single(reading.Items).Amount);
+    }
+
+    [Fact]
+    public void An_item_name_is_cut_to_what_an_expense_allows()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item(new string('b', 400), 1m) }));
+
+        Assert.Equal(ReceiptReadings.MaxNameLength, Assert.Single(reading.Items).Name.Length);
+    }
+
+    [Fact]
+    public void At_most_200_items_are_kept_counted_after_the_unnamed_ones_are_dropped()
+    {
+        var items = new List<RawReceiptItem> { Item(null, 1m) };
+        items.AddRange(Enumerable.Range(1, 250).Select(n => Item($"Item {n}", 1m)));
+
+        var reading = ReceiptReadings.FromRaw(Raw(items: items));
+
+        Assert.Equal(ReceiptReadings.MaxItems, reading.Items.Count);
+        Assert.Equal("Item 1", reading.Items[0].Name);
+        Assert.Equal("Item 200", reading.Items[^1].Name);
+    }
+
+    [Fact]
+    public void The_note_is_trimmed_and_a_blank_one_is_no_note()
+    {
+        Assert.Equal("Faded.", ReceiptReadings.FromRaw(Raw(note: "  Faded.  ")).Note);
+        Assert.Null(ReceiptReadings.FromRaw(Raw(note: "   ")).Note);
+    }
+
+    [Fact]
+    public void A_reading_with_no_store_no_total_and_no_items_is_not_readable()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: null, total: null, note: "This is a photo of a cat."));
+
+        Assert.False(reading.Readable);
+        Assert.Equal("This is a photo of a cat.", reading.Note);
+    }
+
+    [Fact]
+    public void An_unreadable_reading_with_no_note_says_so_itself()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: null, total: null));
+
+        Assert.False(reading.Readable);
+        Assert.Equal(ReceiptReadings.CouldNotRead, reading.Note);
+    }
+
+    [Theory]
+    [InlineData("Corner Grocery", null, false)]
+    [InlineData(null, "47.49", false)]
+    [InlineData(null, null, true)]
+    public void Any_one_of_store_total_or_items_makes_it_readable(string? merchant, string? total, bool withItem)
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(
+            merchant: merchant,
+            total: total is null ? null : decimal.Parse(total, CultureInfo.InvariantCulture),
+            items: withItem ? new() { Item("Milk", 4.50m) } : null));
+
+        Assert.True(reading.Readable);
+    }
+
+    [Fact]
+    public void No_reading_at_all_is_unreadable()
+    {
+        var reading = ReceiptReadings.FromRaw(null);
+
+        Assert.False(reading.Readable);
+        Assert.Equal(ReceiptReadings.CouldNotRead, reading.Note);
+        Assert.Equal(SpendingCategory.Other, reading.Category);
+    }
+
+    [Fact]
+    public void Unreadable_carries_the_reason_given()
+    {
+        var reading = ReceiptReadings.Unreadable(ReceiptReadings.NotSetUp);
+
+        Assert.False(reading.Readable);
+        Assert.Equal("Receipt reading isn't set up on this server.", reading.Note);
+        Assert.Null(reading.Merchant);
+        Assert.Null(reading.Date);
+        Assert.Null(reading.Total);
+        Assert.Empty(reading.Items);
+    }
+
+    [Fact]
+    public void Unreadable_with_no_reason_says_it_could_not_be_read()
+    {
+        Assert.Equal("Couldn't read this receipt.", ReceiptReadings.Unreadable(null).Note);
+    }
+}
