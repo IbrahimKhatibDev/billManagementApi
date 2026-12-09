@@ -20,6 +20,7 @@ public class ExpenseOwnershipTests : ApiTestBase
         { "POST", Routes.Expenses },
         { "POST", Routes.ExpensesPaid },
         { "PUT", $"{Routes.Expenses}/1" },
+        { "PUT", $"{Routes.Expenses}/1/date" },
         { "DELETE", $"{Routes.Expenses}/1" },
     };
 

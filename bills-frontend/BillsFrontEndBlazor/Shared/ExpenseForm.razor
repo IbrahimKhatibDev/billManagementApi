@@ -1,6 +1,8 @@
 @using BillsFrontEndBlazor.Models
 
-@* Add or edit one expense. Full screen on a phone (modal-fullscreen-sm-down),
+@* Add or edit one expense — or, for one a bill recorded (FromBill), only its
+   date: everything else follows the bill, so it is shown and not offered.
+   Full screen on a phone (modal-fullscreen-sm-down),
    the usual centred dialog when there is room. modal-dialog-scrollable makes
    the body the part that scrolls, so Save stays pinned at the bottom however
    long the receipt is.
@@ -15,94 +17,124 @@
                 <DataAnnotationsValidator />
 
                 <div class="modal-header">
-                    <h5 class="modal-title">@(IsNew ? "New expense" : "Edit expense")</h5>
+                    <h5 class="modal-title">@(IsNew ? "New expense" : FromBill ? "Change date" : "Edit expense")</h5>
                     <button type="button" class="btn-close" aria-label="Close" disabled="@Saving" @onclick="OnCancel"></button>
                 </div>
 
                 <div class="modal-body">
 
-                    <div class="mb-3">
-                        <label class="form-label" for="expense-merchant">Store</label>
-                        <InputText id="expense-merchant" class="form-control" autocomplete="off"
-                                   @bind-Value="Model.Merchant" />
-                        <ValidationMessage For="@(() => Model.Merchant)" class="text-danger small" />
-                    </div>
+                    @if (FromBill)
+                    {
+                        <p class="from-bill-note">
+                            Recorded by paying this bill. Change the bill for anything but the date.
+                        </p>
 
-                    <div class="row g-2 mb-3">
-                        <div class="col-6">
+                        <dl class="facts">
+                            <div>
+                                <dt>Store</dt>
+                                <dd>@Model.Merchant</dd>
+                            </div>
+                            <div>
+                                <dt>Total</dt>
+                                <dd>@Model.Total.ToString("C")</dd>
+                            </div>
+                            <div>
+                                <dt>Category</dt>
+                                <dd>@Model.Category.DisplayName()</dd>
+                            </div>
+                        </dl>
+
+                        <div class="mb-3">
                             <label class="form-label" for="expense-date">Date</label>
                             <InputDate id="expense-date" class="form-control" @bind-Value="Model.Date" />
                             <ValidationMessage For="@(() => Model.Date)" class="text-danger small" />
                         </div>
-
-                        <div class="col-6">
-                            <label class="form-label" for="expense-total">Total</label>
-                            <div class="input-group">
-                                <span class="input-group-text">$</span>
-                                @* inputmode brings up the number pad with a decimal
-                                   point on a phone; type=number alone gives some
-                                   keyboards no point at all. *@
-                                <input id="expense-total" class="form-control" type="number"
-                                       inputmode="decimal" step="0.01" min="0.01"
-                                       @bind="Model.Total" />
-                            </div>
-                            <ValidationMessage For="@(() => Model.Total)" class="text-danger small" />
+                    }
+                    else
+                    {
+                        <div class="mb-3">
+                            <label class="form-label" for="expense-merchant">Store</label>
+                            <InputText id="expense-merchant" class="form-control" autocomplete="off"
+                                       @bind-Value="Model.Merchant" />
+                            <ValidationMessage For="@(() => Model.Merchant)" class="text-danger small" />
                         </div>
-                    </div>
 
-                    <div class="mb-3">
-                        <label class="form-label" for="expense-category">Category</label>
-                        <InputSelect id="expense-category" class="form-select" @bind-Value="Model.Category">
-                            @foreach (var category in SpendingCategories.All)
-                            {
-                                <option value="@category">@category.DisplayName()</option>
-                            }
-                        </InputSelect>
-                    </div>
-
-                    <div class="form-check mb-3">
-                        <InputCheckbox id="expense-paid" class="form-check-input" @bind-Value="Model.Paid" />
-                        <label class="form-check-label" for="expense-paid">
-                            Paid
-                            <span class="text-body-secondary small">— untick if it is still on a credit card</span>
-                        </label>
-                    </div>
-
-                    <fieldset class="items">
-                        <legend>Items <span class="optional">optional</span></legend>
-
-                        @for (var i = 0; i < Model.Items.Count; i++)
-                        {
-                            var item = Model.Items[i];
-                            var number = i + 1;
-
-                            <div class="item" @key="item">
-                                <input class="form-control name" placeholder="Item"
-                                       aria-label="Item @number name" @bind="item.Name" />
-                                <input class="form-control amount" type="number" inputmode="decimal"
-                                       step="0.01" placeholder="0.00"
-                                       aria-label="Item @number price" @bind="item.Amount" />
-                                <button type="button" class="remove" aria-label="Remove item @number"
-                                        @onclick="@(() => RemoveItem(item))">
-                                    <Icon Name="x" Size="16" />
-                                </button>
+                        <div class="row g-2 mb-3">
+                            <div class="col-6">
+                                <label class="form-label" for="expense-date">Date</label>
+                                <InputDate id="expense-date" class="form-control" @bind-Value="Model.Date" />
+                                <ValidationMessage For="@(() => Model.Date)" class="text-danger small" />
                             </div>
-                        }
 
-                        <button type="button" class="add-item" @onclick="AddItem">
-                            <Icon Name="plus" Size="14" Class="me-1" /> Add item
-                        </button>
+                            <div class="col-6">
+                                <label class="form-label" for="expense-total">Total</label>
+                                <div class="input-group">
+                                    <span class="input-group-text">$</span>
+                                    @* inputmode brings up the number pad with a decimal
+                                       point on a phone; type=number alone gives some
+                                       keyboards no point at all. *@
+                                    <input id="expense-total" class="form-control" type="number"
+                                           inputmode="decimal" step="0.01" min="0.01"
+                                           @bind="Model.Total" />
+                                </div>
+                                <ValidationMessage For="@(() => Model.Total)" class="text-danger small" />
+                            </div>
+                        </div>
 
-                        @if (ItemsHint.Describe(Model.Total, Model.Items.Select(i => i.Amount)) is { } hint)
-                        {
-                            <p class="hint">@hint</p>
-                        }
+                        <div class="mb-3">
+                            <label class="form-label" for="expense-category">Category</label>
+                            <InputSelect id="expense-category" class="form-select" @bind-Value="Model.Category">
+                                @foreach (var category in SpendingCategories.All)
+                                {
+                                    <option value="@category">@category.DisplayName()</option>
+                                }
+                            </InputSelect>
+                        </div>
 
-                        @if (_itemsError is not null)
-                        {
-                            <p class="text-danger small mb-0">@_itemsError</p>
-                        }
-                    </fieldset>
+                        <div class="form-check mb-3">
+                            <InputCheckbox id="expense-paid" class="form-check-input" @bind-Value="Model.Paid" />
+                            <label class="form-check-label" for="expense-paid">
+                                Paid
+                                <span class="text-body-secondary small">— untick if it is still on a credit card</span>
+                            </label>
+                        </div>
+
+                        <fieldset class="items">
+                            <legend>Items <span class="optional">optional</span></legend>
+
+                            @for (var i = 0; i < Model.Items.Count; i++)
+                            {
+                                var item = Model.Items[i];
+                                var number = i + 1;
+
+                                <div class="item" @key="item">
+                                    <input class="form-control name" placeholder="Item"
+                                           aria-label="Item @number name" @bind="item.Name" />
+                                    <input class="form-control amount" type="number" inputmode="decimal"
+                                           step="0.01" placeholder="0.00"
+                                           aria-label="Item @number price" @bind="item.Amount" />
+                                    <button type="button" class="remove" aria-label="Remove item @number"
+                                            @onclick="@(() => RemoveItem(item))">
+                                        <Icon Name="x" Size="16" />
+                                    </button>
+                                </div>
+                            }
+
+                            <button type="button" class="add-item" @onclick="AddItem">
+                                <Icon Name="plus" Size="14" Class="me-1" /> Add item
+                            </button>
+
+                            @if (ItemsHint.Describe(Model.Total, Model.Items.Select(i => i.Amount)) is { } hint)
+                            {
+                                <p class="hint">@hint</p>
+                            }
+
+                            @if (_itemsError is not null)
+                            {
+                                <p class="text-danger small mb-0">@_itemsError</p>
+                            }
+                        </fieldset>
+                    }
 
                 </div>
 
@@ -119,7 +151,7 @@
                     }
                     else
                     {
-                        @if (!IsNew)
+                        @if (!IsNew && !FromBill)
                         {
                             <button type="button" class="btn btn-outline-danger me-auto" disabled="@Saving"
                                     @onclick="() => _confirmingDelete = true">
@@ -158,6 +190,11 @@
     [Parameter]
     public bool Saving { get; set; }
 
+    /// <summary>The expense was recorded by paying a bill: only its date can
+    /// change, and it cannot be deleted from here.</summary>
+    [Parameter]
+    public bool FromBill { get; set; }
+
     [Parameter]
     public EventCallback OnSave { get; set; }
 
@@ -184,6 +221,11 @@
     /// </summary>
     private Task SubmitAsync()
     {
+        if (FromBill)
+        {
+            return OnSave.InvokeAsync();
+        }
+
         Model.Items.RemoveAll(i => string.IsNullOrWhiteSpace(i.Name) && i.Amount == 0m);
 
         if (Model.Items.Any(i => string.IsNullOrWhiteSpace(i.Name)))

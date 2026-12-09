@@ -36,6 +36,7 @@ BillsMinimalApi/
 ├── Dtos/
 │   ├── AuthDtos.cs               register/login requests, the token response
 │   ├── BillDto.cs                wire contract + validation attributes
+│   ├── ExpenseDateDto.cs         the date-only change an expense a bill recorded allows
 │   └── ExpenseDto.cs             the expense and its items
 ├── Endpoints/
 │   ├── AuthEndpoints.cs          /auth/register, /auth/login, /auth/me
@@ -773,6 +774,7 @@ the same global query filter, and somebody else's expense is **404**, never 403.
 | `GET` | `/restapi/expenses/{id}` | One expense with its items |
 | `POST` | `/restapi/expenses` | Create an expense; answers 201 with a `Location` |
 | `PUT` | `/restapi/expenses/{id}` | Replace the editable fields and the whole item list; 409 on a stale `version` |
+| `PUT` | `/restapi/expenses/{id}/date` | Change only the date: `{ "date": "2026-10-15", "version": 3 }`; 409 on a stale `version`. The one write an expense recorded by a bill allows |
 | `DELETE` | `/restapi/expenses/{id}` | Delete an expense and its items; 204 |
 | `POST` | `/restapi/expenses/paid` | Mark a set of expenses paid in one call: `{ "ids": [1, 2, 3] }` answers `{ "marked": 2, "skipped": 1 }` |
 
@@ -835,9 +837,14 @@ The decision is a pure function (`Spending/BillSpending.cs`), unit tested withou
 a database. Bulk "mark paid" from the Bills page is a series of `PUT`s, so it
 goes through the same rule.
 
-An expense a bill recorded is read-only here. `PUT` or `DELETE` on one answers
-**409** — "This was recorded by paying a bill — change the bill instead." — and
-a `billId` sent in a request body is ignored.
+An expense a bill recorded is read-only here, except for its date. `PUT` or
+`DELETE` on one answers **409** — "This was recorded by paying a bill — change
+the bill instead." — and a `billId` sent in a request body is ignored. The date
+is the exception because it is the one thing the bill cannot know: it defaults to
+the day the bill was marked paid, and paying late can put it in the wrong month.
+`PUT /restapi/expenses/{id}/date` changes it (any expense, purchase or
+bill-made), using the same `version` check as the full `PUT`, and later edits to
+the bill leave the chosen date alone.
 
 #### Migrations
 
@@ -879,12 +886,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-536 tests across two projects, split by what they need to run:
+545 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
 | `../tests/BillsMinimalApi.UnitTests/` | 318 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 218 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.Tests/` | 227 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -911,7 +918,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-218 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+227 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their

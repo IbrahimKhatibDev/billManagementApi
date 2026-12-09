@@ -172,6 +172,7 @@
     <ExpenseForm Model="@form"
                  IsNew="@_formIsNew"
                  Saving="@_isSaving"
+                 FromBill="@_formFromBill"
                  OnSave="@SaveFormAsync"
                  OnCancel="@CloseForm"
                  OnDelete="@DeleteFormExpenseAsync" />

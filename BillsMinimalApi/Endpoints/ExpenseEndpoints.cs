@@ -154,6 +154,37 @@ public static class ExpenseEndpoints
             return Results.Ok(ExpenseMapper.ToDto(existing));
         });
 
+        // PUT THE DATE
+        //
+        // The one write allowed on an expense a bill recorded: paying a bill late
+        // can put it in the wrong month. Everything else about it follows the
+        // bill, and BillSpending.Mirror leaves the date alone, so an edit made
+        // here survives later edits to the bill. Works on a purchase too.
+        group.MapPut("/{id:long}/date", async (long id, ExpenseDateDto dto, AppDbContext db) =>
+        {
+            var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id);
+            if (existing is null)
+                return Results.NotFound();
+
+            // Validation guarantees a value. Cut to the day, as ApplyEditableFields does.
+            existing.Date = UtcDateTime.Normalize(dto.Date!.Value).Date;
+
+            // Optimistic concurrency, exactly as the PUT above.
+            db.Entry(existing).Property(e => e.Version).OriginalValue = dto.Version;
+            existing.Version = dto.Version + 1;
+
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Results.Conflict("The data has changed since your last read.");
+            }
+
+            return Results.Ok(ExpenseMapper.ToDto(existing));
+        });
+
         // DELETE
         group.MapDelete("/{id:long}", async (long id, AppDbContext db) =>
         {

@@ -5,8 +5,9 @@
    opened.
 
    The store is the row's button. Its ::after stretches over the whole row, so
-   tapping anywhere on a purchase opens it — and the checkbox, the items toggle
-   and the pill sit above that layer, so tapping one of them does only that. *@
+   tapping anywhere on a row opens it — and the checkbox, the items toggle and
+   the pill sit above that layer, so tapping one of them does only that. A row a
+   bill recorded opens too, but only to change its date. *@
 <section class="group">
 
     <header>
@@ -25,7 +26,7 @@
 
                 @* A label, so the whole 44px column toggles the box rather than
                    the 20px square inside it. Bill-made rows have nothing to
-                   select: they are paid, and edited through their bill. *@
+                   select or delete: they are paid, and follow their bill. *@
                 @if (expense.IsFromBill)
                 {
                     <span class="pick" aria-hidden="true"></span>
@@ -40,19 +41,12 @@
                     </label>
                 }
 
-                @if (expense.IsFromBill)
-                {
-                    <span class="merchant">@expense.Merchant</span>
-                }
-                else
-                {
-                    <button type="button"
-                            class="merchant open"
-                            title="Edit @expense.Merchant"
-                            @onclick="@(() => OnOpen.InvokeAsync(expense))">
-                        @expense.Merchant
-                    </button>
-                }
+                <button type="button"
+                        class="merchant open"
+                        title="@(expense.IsFromBill ? $"Change the date of {expense.Merchant}" : $"Edit {expense.Merchant}")"
+                        @onclick="@(() => OnOpen.InvokeAsync(expense))">
+                    @expense.Merchant
+                </button>
 
                 <span class="total">@expense.Total.ToString("C")</span>
 

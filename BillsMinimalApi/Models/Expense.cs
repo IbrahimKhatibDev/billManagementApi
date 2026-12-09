@@ -33,7 +33,8 @@ public class Expense : IAuditedRecord
 
     /// <summary>
     /// Set only when paying a bill recorded this expense. Such an expense is
-    /// edited through its bill, never directly — see <c>BillSpending</c>.
+    /// edited through its bill — see <c>BillSpending</c> — except for its date,
+    /// which <c>PUT /{id}/date</c> may change.
     /// </summary>
     public long? BillId { get; set; }
 

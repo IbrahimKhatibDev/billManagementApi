@@ -116,3 +116,35 @@
     inset: 0;
     position: absolute;
 }
+
+/* An expense a bill recorded: what follows the bill is shown as plain text,
+   so only the date looks like something to change. */
+.from-bill-note {
+    color: var(--muted);
+    margin: 0 0 .75rem;
+}
+
+.facts {
+    margin: 0 0 1rem;
+}
+
+.facts > div {
+    border-bottom: var(--border-width) solid var(--border);
+    display: flex;
+    gap: 1rem;
+    justify-content: space-between;
+    padding: .55rem 0;
+}
+
+.facts dt {
+    color: var(--muted);
+    font-weight: 400;
+}
+
+.facts dd {
+    color: var(--text);
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: right;
+}

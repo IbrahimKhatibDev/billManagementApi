@@ -141,6 +141,13 @@ namespace BillsFrontEndBlazor.Services
         public Task<ExpenseWriteResult> UpdateAsync(Expense expense, CancellationToken ct = default)
             => SendAsync(() => _http.PutAsJsonAsync($"{Route}/{expense.Id}", expense, ct), ct);
 
+        /// <summary>The one write an expense a bill recorded allows: its date.
+        /// Only the date and the version travel — the rest follows the
+        /// bill.</summary>
+        public Task<ExpenseWriteResult> ChangeDateAsync(Expense expense, CancellationToken ct = default)
+            => SendAsync(() => _http.PutAsJsonAsync(
+                $"{Route}/{expense.Id}/date", new { date = expense.Date, version = expense.Version }, ct), ct);
+
         public Task<ExpenseWriteResult> DeleteAsync(long id, CancellationToken ct = default)
             => SendAsync(() => _http.DeleteAsync($"{Route}/{id}", ct), ct);
 

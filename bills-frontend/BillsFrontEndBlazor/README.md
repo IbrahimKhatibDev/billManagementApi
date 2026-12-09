@@ -313,10 +313,12 @@ between Bills and Reports in the sidebar.
 - **Add and edit** — `ExpenseForm` opens as a modal that fills a phone screen.
   It takes a store, date, total, category, whether it is paid, and any number of
   items; an item's amount can be negative for a discount line
-- **From a bill** — a bill marked paid shows up here, tagged "from bill". It
-  cannot be edited or deleted from this page (the API would answer 409, so the
-  page does not offer it), and it has nothing to select. Change the bill and the
-  expense follows
+- **From a bill** — a bill marked paid shows up here, tagged "from bill". Tapping
+  it opens a date-only form: the store, total and category are shown as text,
+  because the bill owns them (the API would answer 409 to a full edit or a
+  delete, so the form does not offer either), and only the date can change. It
+  has nothing to select. Change the bill and the rest of the expense follows;
+  the date you chose stays
 
 Categories are picked with `CategoryPicker`, a native `<select>`, so a phone
 gets its own picker rather than a menu drawn in markup. The Bills page uses the

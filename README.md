@@ -136,12 +136,14 @@ chips, checkboxes and pickers are all at least 44px tall, and the wider layouts
 are added on top of that. It shows one month at a time with two figures,
 **Spent** and **Pending**, then the categories ranked by cost, then the month's
 purchases, each with an items toggle to show what was on the receipt. Tap a
-purchase to edit it; one recorded from a bill can only be changed through its
-bill.
+purchase to edit it; one recorded from a bill opens a form with only its date,
+because everything else follows the bill.
 
 A bill you mark paid records an expense of its own, dated the day you paid it,
 and the page shows it as "from bill". It follows the bill's later edits, and it
-can only be changed or removed by changing the bill. A bill ticked as a credit
+can only be removed or changed by changing the bill — except its date, which you
+can move when paying late put it in the wrong month, and which later bill edits
+leave alone. A bill ticked as a credit
 card payment records nothing, because the purchases it pays for are already in
 the ledger.
 
@@ -268,13 +270,13 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-536 tests in two projects, split by what they need to run:
+545 tests in two projects, split by what they need to run:
 
-**218 integration tests** covering the full API surface — CRUD, optimistic
+**227 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
-report aggregates, the expense routes, the rules that turn a paid bill into
-spending, the backfill that does the same for bills paid before the ledger
+report aggregates, the expense routes, changing the date of an expense a bill
+recorded, the rules that turn a paid bill into spending, the backfill that does the same for bills paid before the ledger
 existed, the health probes, the correlation-ID header, CORS, the rate limiter
 and the account lockout, and the auth rules: registration and login, 401
 without a token, and one user getting **404** rather than 403 on another user's

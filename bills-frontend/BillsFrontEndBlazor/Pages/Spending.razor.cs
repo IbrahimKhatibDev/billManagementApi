@@ -51,6 +51,9 @@ namespace BillsFrontEndBlazor.Pages
         /// <summary>The expense in the form, or null when the form is shut.</summary>
         private Expense? _form;
         private bool _formIsNew;
+
+        /// <summary>The form is for an expense a bill recorded: date only.</summary>
+        private bool _formFromBill;
         private bool _isSaving;
 
         private sealed record ExpenseSection(DateTime Month, string Title, List<Expense> Expenses, decimal Total);
@@ -392,24 +395,24 @@ namespace BillsFrontEndBlazor.Pages
             // yesterday. See Bills.razor.cs's OpenCreateModal.
             _form = new Expense { Date = _today, Paid = true };
             _formIsNew = true;
+            _formFromBill = false;
         }
 
         private void OpenEdit(Expense expense)
         {
             DisarmPaid();
 
-            if (expense.IsFromBill)
-            {
-                return;
-            }
-
             _form = expense.Copy();
             _formIsNew = false;
+
+            // A bill's expense follows the bill: the form offers its date only.
+            _formFromBill = expense.IsFromBill;
         }
 
         private void CloseForm()
         {
             _form = null;
+            _formFromBill = false;
             _isSaving = false;
         }
 
@@ -424,9 +427,13 @@ namespace BillsFrontEndBlazor.Pages
 
             try
             {
+                var fromBill = _formFromBill;
+
                 var result = _formIsNew
                     ? await Expenses.CreateAsync(form)
-                    : await Expenses.UpdateAsync(form);
+                    : fromBill
+                        ? await Expenses.ChangeDateAsync(form)
+                        : await Expenses.UpdateAsync(form);
 
                 if (result.Success)
                 {
@@ -443,7 +450,9 @@ namespace BillsFrontEndBlazor.Pages
 
                     Toasts.ShowSuccess(_formIsNew
                         ? monthName is null ? $"Added {form.Merchant}" : $"Added {form.Merchant} to {monthName}"
-                        : monthName is null ? "Expense updated" : $"Expense moved to {monthName}");
+                        : fromBill
+                            ? monthName is null ? "Date changed" : $"Date changed — now in {monthName}"
+                            : monthName is null ? "Expense updated" : $"Expense moved to {monthName}");
                     CloseForm();
                     await LoadAsync();
                     return;
