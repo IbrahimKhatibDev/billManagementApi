@@ -151,7 +151,7 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     /// <para>
     /// The bills and the ledger — the two registered accounts have to outlive
     /// this, or the tokens handed out in <see cref="InitializeAsync"/> would name
-    /// users that no longer exist. All three tables are named explicitly; see the
+    /// users that no longer exist. Every table is named explicitly; see the
     /// comment in the body for why CASCADE is not relied on.
     /// </para>
     /// </summary>
@@ -159,11 +159,12 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     {
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        // All three named rather than left to CASCADE: Expenses points at Bills,
-        // so CASCADE would empty it anyway, but a reset that only works because
-        // of a foreign key is one refactor away from leaving rows behind.
+        // All four named rather than left to CASCADE: Expenses points at Bills
+        // and ReceiptPhotos at Expenses, so CASCADE would empty them anyway, but
+        // a reset that only works because of a foreign key is one refactor away
+        // from leaving rows behind.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"Bills\", \"Expenses\", \"ExpenseItems\" RESTART IDENTITY CASCADE");
+            "TRUNCATE \"Bills\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\" RESTART IDENTITY CASCADE");
     }
 
     /// <summary>
@@ -244,6 +245,34 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         db.Expenses.AddRange(expenses);
         await db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// Stores receipt photos straight through the DbContext and returns their
+    /// ids in the order given — for arranging photos without the upload route.
+    /// Positions run from 1 in the order given; the owner is the primary test
+    /// user unless told otherwise.
+    /// </summary>
+    public async Task<long[]> SavePhotosAsync(long expenseId, string? ownerId = null, params byte[][] images)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var photos = images
+            .Select((bytes, index) => new ReceiptPhoto
+            {
+                ExpenseId = expenseId,
+                OwnerId = ownerId ?? OwnerId,
+                Position = index + 1,
+                ContentType = "image/jpeg",
+                Bytes = bytes,
+            })
+            .ToList();
+
+        db.ReceiptPhotos.AddRange(photos);
+        await db.SaveChangesAsync();
+
+        return photos.Select(p => p.Id).ToArray();
     }
 
     /// <summary>A purchase owned by the primary test user unless told

@@ -31,6 +31,12 @@ public class ExpenseDto
     [MaxLength(200, ErrorMessage = "An expense can have at most 200 items.")]
     public List<ExpenseItemDto> Items { get; set; } = new();
 
+    /// <summary>The expense's receipt photos, in receipt order — each one is
+    /// served by <c>GET /restapi/receipt-photos/{id}</c>. Read-only: filled on
+    /// every read and ignored on the way in, because photos are added and
+    /// removed through their own routes.</summary>
+    public long[] PhotoIds { get; set; } = Array.Empty<long>();
+
     public int Version { get; set; }
 }
 
