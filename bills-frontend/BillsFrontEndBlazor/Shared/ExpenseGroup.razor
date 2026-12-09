@@ -1,0 +1,173 @@
+@using BillsFrontEndBlazor.Models
+
+@* One month of expenses. Phone first: the store and the total on the first
+   line, the date, category and status under them, the items below that when
+   opened.
+
+   The store is the row's button. Its ::after stretches over the whole row, so
+   tapping anywhere on a purchase opens it — and the checkbox, the items toggle
+   and the pill sit above that layer, so tapping one of them does only that. *@
+<section class="group">
+
+    <header>
+        <h2 class="title">@Title</h2>
+        <span class="count">@Expenses.Count @(Expenses.Count == 1 ? "purchase" : "purchases")</span>
+        <span class="sum">@Total.ToString("C")</span>
+    </header>
+
+    <ul class="rows">
+        @foreach (var expense in Expenses)
+        {
+            var expanded = ExpandedIds.Contains(expense.Id);
+            var busy = BusyIds.Contains(expense.Id);
+
+            <li @key="expense.Id" class="@(SelectedIds.Contains(expense.Id) ? "selected" : null)">
+
+                @* A label, so the whole 44px column toggles the box rather than
+                   the 20px square inside it. Bill-made rows have nothing to
+                   select: they are paid, and edited through their bill. *@
+                @if (expense.IsFromBill)
+                {
+                    <span class="pick" aria-hidden="true"></span>
+                }
+                else
+                {
+                    <label class="pick">
+                        <input type="checkbox"
+                               aria-label="Select @expense.Merchant"
+                               checked="@SelectedIds.Contains(expense.Id)"
+                               @onchange="@(() => OnToggleSelected.InvokeAsync(expense))" />
+                    </label>
+                }
+
+                @if (expense.IsFromBill)
+                {
+                    <span class="merchant">@expense.Merchant</span>
+                }
+                else
+                {
+                    <button type="button"
+                            class="merchant open"
+                            title="Edit @expense.Merchant"
+                            @onclick="@(() => OnOpen.InvokeAsync(expense))">
+                        @expense.Merchant
+                    </button>
+                }
+
+                <span class="total">@expense.Total.ToString("C")</span>
+
+                <span class="meta">
+                    <span>@DateText(expense)</span>
+                    <span aria-hidden="true">·</span>
+                    <span>@expense.Category.DisplayName()</span>
+
+                    @if (expense.IsFromBill)
+                    {
+                        <span class="tag">from bill</span>
+                    }
+
+                    @if (expense.Items.Count > 0)
+                    {
+                        <button type="button"
+                                class="items-toggle"
+                                aria-expanded="@(expanded ? "true" : "false")"
+                                @onclick="@(() => OnToggleExpanded.InvokeAsync(expense))">
+                            @expense.Items.Count @(expense.Items.Count == 1 ? "item" : "items")
+                            <Icon Name="@(expanded ? "caret-up" : "caret-down")" Size="12" />
+                        </button>
+                    }
+                </span>
+
+                @* Paid is a label: moving an expense back to pending is rare and
+                   belongs in its form. Pending is a button that asks first —
+                   the same two-step as the bill pill, for the same reason. *@
+                @if (expense.Paid)
+                {
+                    <span class="status is-paid">Paid</span>
+                }
+                else
+                {
+                    <button type="button"
+                            class="status is-pending @(ArmedId == expense.Id ? "is-armed" : null)"
+                            title="@(ArmedId == expense.Id ? "Tap again to mark as paid" : "Mark as paid")"
+                            disabled="@busy"
+                            @onclick="@(() => OnPendingPill.InvokeAsync(expense))"
+                            @onblur="@(() => OnDisarm.InvokeAsync())">
+                        @if (busy)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status"></span>
+                        }
+                        else if (ArmedId == expense.Id)
+                        {
+                            <span>Paid?</span>
+                        }
+                        else
+                        {
+                            <span>Pending</span>
+                        }
+                    </button>
+                }
+
+                @if (expanded)
+                {
+                    <ul class="items">
+                        @foreach (var item in expense.Items)
+                        {
+                            <li>
+                                <span class="item-name">@item.Name</span>
+                                <span class="item-amount">@item.Amount.ToString("C")</span>
+                            </li>
+                        }
+                    </ul>
+                }
+
+            </li>
+        }
+    </ul>
+
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public List<Expense> Expenses { get; set; } = new();
+
+    [Parameter, EditorRequired]
+    public decimal Total { get; set; }
+
+    [Parameter]
+    public IReadOnlySet<long> SelectedIds { get; set; } = new HashSet<long>();
+
+    [Parameter]
+    public IReadOnlySet<long> ExpandedIds { get; set; } = new HashSet<long>();
+
+    [Parameter]
+    public IReadOnlySet<long> BusyIds { get; set; } = new HashSet<long>();
+
+    /// <summary>The one pending pill asking "Paid?", page-wide.</summary>
+    [Parameter]
+    public long? ArmedId { get; set; }
+
+    [Parameter]
+    public EventCallback<Expense> OnToggleSelected { get; set; }
+
+    [Parameter]
+    public EventCallback<Expense> OnToggleExpanded { get; set; }
+
+    /// <summary>Every tap on a Pending pill. The page decides whether it arms
+    /// the pill or commits.</summary>
+    [Parameter]
+    public EventCallback<Expense> OnPendingPill { get; set; }
+
+    [Parameter]
+    public EventCallback OnDisarm { get; set; }
+
+    [Parameter]
+    public EventCallback<Expense> OnOpen { get; set; }
+
+    /// <summary>"Nov 3": the group already says which month and year.</summary>
+    private static string DateText(Expense expense) =>
+        expense.Date?.ToString("MMM d") ?? "—";
+}

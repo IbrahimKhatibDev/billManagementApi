@@ -1,0 +1,53 @@
+@using System.Globalization
+
+@* Where a month's money went: categories by what they cost, each with its own
+   share. One bar per row and no running total — unlike the payee ranking on
+   Reports, nobody asks how few categories make up 80% of their groceries.
+
+   Named CategoryBreakdown, not CategoryRanking: inside a component of that
+   name, CategoryRanking.Build below would bind to the component itself rather
+   than to the Contracts class that does the arithmetic. *@
+<section class="ranking">
+
+    <h2 class="title">Where it went</h2>
+
+    @if (_rows.Count == 0)
+    {
+        <p class="empty">Nothing spent in @MonthName yet.</p>
+    }
+    else
+    {
+        <ol class="rows">
+            @foreach (var row in _rows)
+            {
+                <li>
+                    <span class="name">@row.Name</span>
+                    <span class="total">@row.Total.ToString("C")</span>
+                    <span class="bar" role="img" aria-label="@($"{row.SharePercent:0}% of the month")">
+                        <span class="own" style="width: @Grow(row.SharePercent)%"></span>
+                    </span>
+                    <span class="share">@row.SharePercent.ToString("0")%</span>
+                </li>
+            }
+        </ol>
+    }
+
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public List<CategoryTotal> Categories { get; set; } = new();
+
+    /// <summary>"November 2026", for the empty sentence.</summary>
+    [Parameter, EditorRequired]
+    public string MonthName { get; set; } = string.Empty;
+
+    private List<CategoryShare> _rows = new();
+
+    protected override void OnParametersSet() => _rows = CategoryRanking.Build(Categories);
+
+    // Invariant: this lands in a style attribute, and "12,5%" is CSS the
+    // browser drops without a word.
+    private static string Grow(double percent) =>
+        percent.ToString("0.####", CultureInfo.InvariantCulture);
+}

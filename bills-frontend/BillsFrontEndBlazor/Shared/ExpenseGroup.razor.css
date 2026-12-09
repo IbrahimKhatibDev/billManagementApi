@@ -1,0 +1,253 @@
+/* Phone first. The card is the container, so the wide layout below answers to
+   the card's width rather than the window's — see BillGroup for why. */
+.group {
+    background: var(--surface);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius-lg);
+    container-type: inline-size;
+    padding: .9rem .9rem .4rem;
+}
+
+header {
+    align-items: baseline;
+    display: flex;
+    gap: .6rem;
+}
+
+.title {
+    color: var(--text);
+    font-size: .95rem;
+    font-weight: 600;
+    margin: 0;
+}
+
+.count {
+    color: var(--muted);
+    font-size: .82rem;
+}
+
+.sum {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    margin-left: auto;
+}
+
+.rows {
+    list-style: none;
+    margin: .5rem 0 0;
+    padding: 0;
+}
+
+/* Child combinators throughout: an expanded row holds a list of its own, and
+   none of these rules are meant for it. */
+.rows > li {
+    align-items: center;
+    border-top: var(--border-width) solid var(--border);
+    column-gap: .5rem;
+    display: grid;
+    grid-template-areas:
+        "pick merchant total"
+        "pick meta     status";
+    grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+    padding: .55rem 0;
+    position: relative;
+    row-gap: .25rem;
+}
+
+.rows > li:first-child {
+    border-top: 0;
+}
+
+.rows > li.selected {
+    background: var(--sunken);
+    box-shadow: -.9rem 0 0 var(--sunken), .9rem 0 0 var(--sunken);
+}
+
+/* 44px wide and the full height of the row: the tap target is the column, not
+   the box. Above the row's stretched button. */
+.pick {
+    align-items: flex-start;
+    align-self: stretch;
+    cursor: pointer;
+    display: flex;
+    grid-area: pick;
+    justify-content: center;
+    padding-top: .2rem;
+    position: relative;
+    z-index: 1;
+}
+
+.pick input {
+    accent-color: var(--accent);
+    cursor: pointer;
+    height: 1.2rem;
+    margin: 0;
+    width: 1.2rem;
+}
+
+.merchant {
+    color: var(--text);
+    font-weight: 500;
+    grid-area: merchant;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The store as a button that reads as text. */
+.open {
+    background: none;
+    border: 0;
+    cursor: pointer;
+    font: inherit;
+    font-weight: 500;
+    padding: 0;
+    text-align: left;
+}
+
+/* The stretched layer: the whole row opens the expense. */
+.open::after {
+    content: "";
+    inset: 0;
+    position: absolute;
+}
+
+.open:focus-visible {
+    outline: none;
+}
+
+.open:focus-visible::after {
+    border-radius: var(--radius);
+    outline: 2px solid var(--accent);
+}
+
+.total {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    grid-area: total;
+    text-align: right;
+}
+
+.meta {
+    align-items: center;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: .8rem;
+    gap: .35rem;
+    grid-area: meta;
+    min-width: 0;
+}
+
+.tag {
+    border: var(--border-width) dashed var(--border);
+    border-radius: 999px;
+    font-size: .72rem;
+    padding: 0 .5rem;
+}
+
+/* Small to look at, 44px to hit: the ::before pads the target out without
+   moving anything. Above the stretched button. */
+.items-toggle,
+.status {
+    position: relative;
+    z-index: 1;
+}
+
+.items-toggle::before,
+button.status::before {
+    content: "";
+    inset: -.7rem -.35rem;
+    position: absolute;
+}
+
+.items-toggle {
+    align-items: center;
+    background: none;
+    border: 0;
+    color: var(--accent-text);
+    cursor: pointer;
+    display: inline-flex;
+    font: inherit;
+    gap: .2rem;
+    padding: 0;
+}
+
+.status {
+    background: none;
+    border: var(--border-width) solid var(--border);
+    border-radius: 999px;
+    font-size: .75rem;
+    grid-area: status;
+    justify-self: end;
+    padding: .15rem .65rem;
+    white-space: nowrap;
+}
+
+/* Outline only, never a flood fill — the palette's accent rule. */
+.status.is-paid { border-color: var(--ok); color: var(--ok); }
+.status.is-pending { border-color: var(--late); color: var(--late); cursor: pointer; }
+
+.status.is-armed {
+    background: var(--sunken);
+    border-color: var(--accent);
+    color: var(--accent-text);
+    font-weight: 500;
+}
+
+.status:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+/* The receipt, under the row, in the store and total's columns. */
+.items {
+    border-left: var(--border-width) solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: .2rem;
+    grid-column: 2 / -1;
+    list-style: none;
+    margin: .35rem 0 .2rem;
+    padding: 0 0 0 .7rem;
+}
+
+.items li {
+    color: var(--muted);
+    display: flex;
+    font-size: .82rem;
+    gap: .75rem;
+    justify-content: space-between;
+}
+
+.item-amount {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Wide enough for one line: pick, store, date and category, status, total. */
+@container (min-width: 40rem) {
+    .group {
+        padding: 1rem 1.25rem .5rem;
+    }
+
+    .rows > li {
+        column-gap: 1rem;
+        grid-template-areas: "pick merchant meta status total";
+        grid-template-columns: 2.75rem minmax(0, 1fr) minmax(0, 16rem) 5.5rem 7rem;
+    }
+
+    .rows > li.selected {
+        box-shadow: -1.25rem 0 0 var(--sunken), 1.25rem 0 0 var(--sunken);
+    }
+
+    .pick {
+        align-items: center;
+        padding-top: 0;
+    }
+
+    .status {
+        justify-self: stretch;
+        text-align: center;
+    }
+}
