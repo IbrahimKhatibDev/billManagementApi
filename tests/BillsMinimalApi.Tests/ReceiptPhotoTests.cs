@@ -298,7 +298,7 @@ public class ReceiptPhotoTests : ApiTestBase
     // -- Serving ----------------------------------------------------------------
 
     [Fact]
-    public async Task Get_serves_the_bytes_with_their_type_and_a_private_one_day_cache()
+    public async Task Get_serves_the_bytes_with_their_type_and_tells_the_browser_to_check_again()
     {
         var expense = await Fixture.CreateExpenseAsync();
         var id = Assert.Single(await UploadAsync(expense.Id, 1));
@@ -312,7 +312,8 @@ public class ReceiptPhotoTests : ApiTestBase
         var cache = response.Headers.CacheControl;
         Assert.NotNull(cache);
         Assert.True(cache.Private);
-        Assert.Equal(TimeSpan.FromSeconds(86400), cache.MaxAge);
+        Assert.True(cache.NoCache);
+        Assert.Null(cache.MaxAge);
     }
 
     [Fact]

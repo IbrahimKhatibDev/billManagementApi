@@ -226,9 +226,10 @@ app.MapGet("/receipt-photo/{id:long}", async (
     }
 
     // The same type and the same cache rule the API sent: private, because the
-    // photo is one user's, and a day, because a stored photo never changes.
+    // photo is one user's, and no-cache, because a photo can be deleted, so the
+    // browser asks again every time.
     http.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
-    http.Response.Headers.CacheControl = response.Headers.CacheControl?.ToString() ?? "private, max-age=86400";
+    http.Response.Headers.CacheControl = response.Headers.CacheControl?.ToString() ?? "private, no-cache";
 
     await response.Content.CopyToAsync(http.Response.Body, ct);
 

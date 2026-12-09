@@ -20,7 +20,10 @@ public static class ReceiptPhotoEndpoints
     public const string OnBillExpenseMessage =
         "Photos go on purchases, not on expenses a bill recorded.";
 
-    public const string CacheControl = "private, max-age=86400";
+    /// <summary>Private because the photo is one user's, and no-cache because
+    /// a photo can be deleted: the browser asks again every time, so a deleted
+    /// one stops showing at once instead of lingering in a phone's cache.</summary>
+    public const string CacheControl = "private, no-cache";
 
     public static void MapReceiptPhotoEndpoints(this IEndpointRouteBuilder app)
     {
