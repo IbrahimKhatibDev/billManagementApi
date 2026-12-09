@@ -1,0 +1,221 @@
+@page "/spending"
+@attribute [Authorize]
+
+<PageTitle>Spending</PageTitle>
+
+<div class="spending">
+
+    <header class="page-head">
+        <div>
+            <h1>Spending</h1>
+            <p class="lede">Everything you have spent, a month at a time.</p>
+        </div>
+
+        <div class="head-actions">
+            <button type="button" class="ghost" @onclick="LoadAsync" disabled="@_isLoading">
+                <Icon Name="arrows-clockwise" Size="16" Class="me-1" />
+                Refresh
+            </button>
+
+            <ThemeSwitcher />
+        </div>
+    </header>
+
+    @if (_loadFailed)
+    {
+        <div class="alert alert-danger d-flex align-items-center gap-3" role="alert">
+            <Icon Name="warning-octagon" Size="22" />
+            <div class="flex-grow-1">Could not reach the API.</div>
+            <button class="btn btn-sm btn-outline-danger" @onclick="LoadAsync">
+                <Icon Name="arrows-clockwise" Size="16" Class="me-1" /> Retry
+            </button>
+        </div>
+    }
+
+    <button type="button" class="add" @onclick="OpenNew">
+        <Icon Name="plus" Size="16" Class="me-1" />
+        Add expense
+    </button>
+
+    <div class="search">
+        <Icon Name="magnifying-glass" Size="16" Class="search-icon" />
+        @* One-way plus @oninput, debounced — see the Bills page's search. *@
+        <input type="search"
+               placeholder="Search stores and items…"
+               aria-label="Search stores and items"
+               value="@_searchText"
+               @oninput="OnSearchInputAsync" />
+        <button type="button" class="ghost" @onclick="ClearSearchAsync" disabled="@(!IsSearching)">
+            Clear
+        </button>
+    </div>
+
+    @* Month, figures and ranking all describe one month, and search results span
+       every month — so while searching, all three step aside. *@
+    @if (!IsSearching)
+    {
+        <nav class="month" aria-label="Month">
+            <button type="button" class="step" aria-label="Previous month" @onclick="ShowPreviousMonthAsync">
+                <Icon Name="caret-left" Size="18" />
+            </button>
+            <span class="month-name">@MonthTitle</span>
+            <button type="button" class="step" aria-label="Next month"
+                    disabled="@IsCurrentMonth" @onclick="ShowNextMonthAsync">
+                <Icon Name="caret-right" Size="18" />
+            </button>
+        </nav>
+
+        <div class="overview">
+            <div class="figures">
+                <article class="figure">
+                    <span class="label">Spent</span>
+                    <span class="value">@_summary.Spent.ToString("C")</span>
+                    <span class="note">@_summary.Count @(_summary.Count == 1 ? "purchase" : "purchases")</span>
+                </article>
+
+                @* Every month, on purpose — what is still owed on cards does not
+                   reset on the first. The label says so. *@
+                <article class="figure">
+                    <span class="label">Pending · all months</span>
+                    <span class="value @(_summary.PendingTotal > 0 ? "late" : null)">
+                        @_summary.PendingTotal.ToString("C")
+                    </span>
+                    <span class="note">@_summary.PendingCount on credit</span>
+                </article>
+            </div>
+
+            <CategoryBreakdown Categories="@_summary.Categories" MonthName="@MonthTitle" />
+        </div>
+    }
+
+    <div class="controls">
+        <div class="chips" role="group" aria-label="Filter by status">
+            <button type="button" class="chip @(!_pendingOnly ? "active" : null)"
+                    @onclick="() => SetPendingOnlyAsync(false)">
+                All
+            </button>
+            <button type="button" class="chip @(_pendingOnly ? "active" : null)"
+                    @onclick="() => SetPendingOnlyAsync(true)">
+                Pending
+                @if (_summary.PendingCount > 0)
+                {
+                    <span class="chip-badge">@_summary.PendingCount</span>
+                }
+            </button>
+        </div>
+
+        <select class="category-filter" aria-label="Filter by category"
+                value="@(_category?.ToString() ?? string.Empty)"
+                @onchange="OnCategoryChangedAsync">
+            <option value="">All categories</option>
+            @foreach (var category in SpendingCategories.All)
+            {
+                <option value="@category">@category.DisplayName()</option>
+            }
+        </select>
+    </div>
+
+    @if (SelectedCount > 0)
+    {
+        <BulkActionBar Count="@SelectedCount"
+                       Total="@SelectedTotal"
+                       PayableCount="@PayableCount"
+                       Busy="@_isBulkWriting"
+                       Noun="expense"
+                       NounPlural="expenses"
+                       OnMarkPaid="@MarkSelectedPaidAsync"
+                       OnDelete="@OpenBulkDelete"
+                       OnClear="@ClearSelection" />
+    }
+
+    @if (_isLoading && !HasRows)
+    {
+        <p class="state">Loading spending…</p>
+    }
+    else if (!HasRows)
+    {
+        <p class="state">@EmptyText</p>
+    }
+    else
+    {
+        <div class="groups @(_isLoading ? "is-refreshing" : null)">
+            @* Not `section`: `@section` is a reserved Razor directive — see the
+               same loop on the Bills page. *@
+            @foreach (var group in Sections)
+            {
+                <ExpenseGroup @key="group.Month"
+                              Title="@group.Title"
+                              Expenses="@group.Expenses"
+                              Total="@group.Total"
+                              SelectedIds="@_selectedIds"
+                              ExpandedIds="@_expandedIds"
+                              BusyIds="@_busyIds"
+                              ArmedId="@_armedPaidId"
+                              OnToggleSelected="@ToggleSelected"
+                              OnToggleExpanded="@ToggleExpanded"
+                              OnPendingPill="@OnPendingPillAsync"
+                              OnDisarm="@DisarmPaid"
+                              OnOpen="@OpenEdit" />
+            }
+        </div>
+
+        @if (_list.IsCapped)
+        {
+            <p class="capped">Showing the newest @_list.Items.Count of @_list.TotalCount.</p>
+        }
+    }
+
+</div>
+
+@if (_form is { } form)
+{
+    <ExpenseForm Model="@form"
+                 IsNew="@_formIsNew"
+                 Saving="@_isSaving"
+                 OnSave="@SaveFormAsync"
+                 OnCancel="@CloseForm"
+                 OnDelete="@DeleteFormExpenseAsync" />
+}
+
+@* The Bills page's bulk-delete dialog, about expenses. Guarded on the count as
+   well, for the reason given there. *@
+@if (_isConfirmingBulkDelete && SelectedCount > 0)
+{
+    <div class="modal fade show d-block" tabindex="-1" role="dialog" style="background-color: var(--scrim);">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+
+                <div class="modal-header bg-danger text-white">
+                    <h5 class="modal-title">
+                        <i class="ph ph-warning me-2"></i>
+                        Delete @SelectedCount @(SelectedCount == 1 ? "expense" : "expenses")
+                    </h5>
+                    <button type="button" class="btn-close" aria-label="Close" @onclick="CloseBulkDelete"></button>
+                </div>
+
+                <div class="modal-body">
+                    <p>
+                        Are you sure you want to delete
+                        <strong>@SelectedCount @(SelectedCount == 1 ? "expense" : "expenses")</strong>
+                        totalling <strong>@SelectedTotal.ToString("C")</strong>?
+                    </p>
+                    <p class="text-danger fw-bold">This action cannot be undone.</p>
+                </div>
+
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" @onclick="CloseBulkDelete" disabled="@_isBulkWriting">
+                        Cancel
+                    </button>
+                    <button class="btn btn-danger" @onclick="DeleteSelectedAsync" disabled="@_isBulkWriting">
+                        @if (_isBulkWriting)
+                        {
+                            <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                        }
+                        Delete @SelectedCount @(SelectedCount == 1 ? "expense" : "expenses")
+                    </button>
+                </div>
+
+            </div>
+        </div>
+    </div>
+}

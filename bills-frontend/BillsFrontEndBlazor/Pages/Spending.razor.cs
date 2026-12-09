@@ -1,0 +1,467 @@
+using System.Globalization;
+using BillsFrontEndBlazor.Models;
+using BillsFrontEndBlazor.Services;
+using BillsMinimalApi.Contracts;
+using Microsoft.AspNetCore.Components;
+
+namespace BillsFrontEndBlazor.Pages
+{
+    /// <summary>
+    /// Everything spent, a month at a time — or, while the search box has text,
+    /// every month at once. Built for a phone first.
+    /// </summary>
+    public partial class Spending : IDisposable
+    {
+        /// <summary>The same pause the Bills page's search waits for.</summary>
+        private static readonly TimeSpan SearchDebounce = TimeSpan.FromMilliseconds(300);
+
+        [Inject]
+        public ExpenseService Expenses { get; set; } = default!;
+
+        [Inject]
+        public ToastService Toasts { get; set; } = default!;
+
+        /// <summary>UTC, as the API reckons it — see Bills.razor.cs's _today.</summary>
+        private DateTime _today = DateTime.UtcNow.Date;
+
+        /// <summary>The first of the month on screen, midnight UTC.</summary>
+        private DateTime _month = ExpenseQuery.MonthOf(DateTime.UtcNow);
+
+        private string _searchText = string.Empty;
+        private bool _pendingOnly;
+        private SpendingCategory? _category;
+
+        private CappedList<Expense> _list = new();
+        private ExpenseSummary _summary = new();
+        private bool _isLoading = true;
+        private bool _loadFailed;
+
+        /// <summary>Which load is current — see Bills.razor.cs.</summary>
+        private int _loadGeneration;
+
+        private CancellationTokenSource? _searchCts;
+
+        private readonly HashSet<long> _selectedIds = new();
+        private readonly HashSet<long> _expandedIds = new();
+        private readonly HashSet<long> _busyIds = new();
+        private long? _armedPaidId;
+        private bool _isBulkWriting;
+        private bool _isConfirmingBulkDelete;
+
+        /// <summary>The expense in the form, or null when the form is shut.</summary>
+        private Expense? _form;
+        private bool _formIsNew;
+        private bool _isSaving;
+
+        private sealed record ExpenseSection(DateTime Month, string Title, List<Expense> Expenses, decimal Total);
+
+        private bool IsSearching => !string.IsNullOrWhiteSpace(_searchText);
+
+        private bool IsCurrentMonth => _month >= ExpenseQuery.MonthOf(_today);
+
+        private string MonthTitle => _month.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+
+        private bool HasRows => _list.Items.Count > 0;
+
+        /// <summary>One section in month mode; one per month in search mode.</summary>
+        private IEnumerable<ExpenseSection> Sections => _list.Items
+            .GroupBy(e => ExpenseQuery.MonthOf(e.Date ?? _today))
+            .OrderByDescending(g => g.Key)
+            .Select(g => new ExpenseSection(
+                g.Key,
+                g.Key.ToString("MMMM yyyy", CultureInfo.InvariantCulture),
+                g.ToList(),
+                g.Sum(e => e.Total)));
+
+        private IEnumerable<Expense> SelectedExpenses => _list.Items.Where(e => _selectedIds.Contains(e.Id));
+
+        private int SelectedCount => _selectedIds.Count;
+
+        private decimal SelectedTotal => SelectedExpenses.Sum(e => e.Total);
+
+        private int PayableCount => SelectedExpenses.Count(e => !e.Paid);
+
+        private string EmptyText =>
+            IsSearching ? $"Nothing matches “{_searchText.Trim()}”."
+            : _pendingOnly || _category is not null ? $"Nothing in {MonthTitle} matches the filter."
+            : $"Nothing recorded for {MonthTitle} yet. Add an expense to get started.";
+
+        protected override Task OnInitializedAsync() => LoadAsync();
+
+        public void Dispose()
+        {
+            _searchCts?.Cancel();
+            _searchCts?.Dispose();
+        }
+
+        private ExpenseQuery BuildQuery() =>
+            new(_month, IsSearching ? _searchText.Trim() : null, _category, _pendingOnly);
+
+        private async Task LoadAsync()
+        {
+            var generation = ++_loadGeneration;
+
+            _isLoading = true;
+            _loadFailed = false;
+            _today = DateTime.UtcNow.Date;
+
+            // The rows under an armed pill are about to be replaced.
+            _armedPaidId = null;
+
+            StateHasChanged();
+
+            try
+            {
+                var list = Expenses.GetExpensesAsync(BuildQuery());
+                var summary = Expenses.GetSummaryAsync(_month);
+
+                await Task.WhenAll(list, summary);
+
+                if (generation != _loadGeneration)
+                {
+                    return;
+                }
+
+                _list = list.Result;
+                _summary = summary.Result;
+
+                // The bar's count and total would be lies if the set held rows
+                // the page is no longer showing.
+                _selectedIds.IntersectWith(_list.Items.Where(e => !e.IsFromBill).Select(e => e.Id));
+                _expandedIds.IntersectWith(_list.Items.Select(e => e.Id));
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            {
+                if (generation != _loadGeneration)
+                {
+                    return;
+                }
+
+                _list = new CappedList<Expense>();
+                _summary = new ExpenseSummary();
+                _selectedIds.Clear();
+                _loadFailed = true;
+                Toasts.ShowError("Could not load spending. Is the API running?");
+            }
+            finally
+            {
+                if (generation == _loadGeneration)
+                {
+                    _isLoading = false;
+                    StateHasChanged();
+                }
+            }
+        }
+
+        // -- Month, search and filters -------------------------------------------
+
+        private Task ShowPreviousMonthAsync()
+        {
+            _month = _month.AddMonths(-1);
+            return LoadAsync();
+        }
+
+        private Task ShowNextMonthAsync()
+        {
+            if (IsCurrentMonth)
+            {
+                return Task.CompletedTask;
+            }
+
+            _month = _month.AddMonths(1);
+            return LoadAsync();
+        }
+
+        private Task SetPendingOnlyAsync(bool pendingOnly)
+        {
+            if (_pendingOnly == pendingOnly)
+            {
+                return Task.CompletedTask;
+            }
+
+            _pendingOnly = pendingOnly;
+            return LoadAsync();
+        }
+
+        private Task OnCategoryChangedAsync(ChangeEventArgs e)
+        {
+            _category = SpendingCategories.TryParse(e.Value?.ToString(), out var category) ? category : null;
+            return LoadAsync();
+        }
+
+        private async Task OnSearchInputAsync(ChangeEventArgs e)
+        {
+            _searchText = e.Value?.ToString() ?? string.Empty;
+
+            _searchCts?.Cancel();
+            _searchCts?.Dispose();
+            _searchCts = new CancellationTokenSource();
+            var token = _searchCts.Token;
+
+            try
+            {
+                await Task.Delay(SearchDebounce, token);
+            }
+            catch (TaskCanceledException)
+            {
+                return;
+            }
+
+            await LoadAsync();
+        }
+
+        private Task ClearSearchAsync()
+        {
+            _searchCts?.Cancel();
+            _searchText = string.Empty;
+            return LoadAsync();
+        }
+
+        // -- Rows -------------------------------------------------------------------
+
+        private void ToggleExpanded(Expense expense)
+        {
+            if (!_expandedIds.Remove(expense.Id))
+            {
+                _expandedIds.Add(expense.Id);
+            }
+        }
+
+        private void ToggleSelected(Expense expense)
+        {
+            if (expense.IsFromBill)
+            {
+                return;
+            }
+
+            if (!_selectedIds.Remove(expense.Id))
+            {
+                _selectedIds.Add(expense.Id);
+            }
+        }
+
+        private void ClearSelection() => _selectedIds.Clear();
+
+        /// <summary>The first tap arms the pill ("Paid?"), the second commits —
+        /// the bill pill's two-step.</summary>
+        private Task OnPendingPillAsync(Expense expense)
+        {
+            if (_armedPaidId != expense.Id)
+            {
+                _armedPaidId = expense.Id;
+                return Task.CompletedTask;
+            }
+
+            _armedPaidId = null;
+            return MarkOnePaidAsync(expense);
+        }
+
+        private void DisarmPaid() => _armedPaidId = null;
+
+        private async Task MarkOnePaidAsync(Expense expense)
+        {
+            if (!_busyIds.Add(expense.Id))
+            {
+                return;
+            }
+
+            try
+            {
+                var result = await Expenses.MarkPaidAsync(new[] { expense.Id });
+
+                if (result.Success)
+                {
+                    Toasts.ShowSuccess("Marked as paid");
+                }
+                else
+                {
+                    Toasts.ShowError(result.ToMessage());
+                }
+            }
+            finally
+            {
+                _busyIds.Remove(expense.Id);
+            }
+
+            await LoadAsync();
+        }
+
+        private async Task MarkSelectedPaidAsync()
+        {
+            if (_isBulkWriting)
+            {
+                return;
+            }
+
+            var ids = SelectedExpenses.Where(e => !e.Paid).Select(e => e.Id).ToList();
+
+            if (ids.Count == 0)
+            {
+                return;
+            }
+
+            _isBulkWriting = true;
+
+            try
+            {
+                var result = await Expenses.MarkPaidAsync(ids);
+
+                if (result.Success)
+                {
+                    Toasts.ShowSuccess(result.ToMessage());
+                    _selectedIds.Clear();
+                }
+                else
+                {
+                    Toasts.ShowError(result.ToMessage());
+                }
+            }
+            finally
+            {
+                _isBulkWriting = false;
+            }
+
+            await LoadAsync();
+        }
+
+        private void OpenBulkDelete() => _isConfirmingBulkDelete = true;
+
+        private void CloseBulkDelete() => _isConfirmingBulkDelete = false;
+
+        private async Task DeleteSelectedAsync()
+        {
+            if (_isBulkWriting)
+            {
+                return;
+            }
+
+            var ids = _selectedIds.ToList();
+            _isBulkWriting = true;
+
+            try
+            {
+                var result = await Expenses.DeleteManyAsync(ids);
+
+                if (result.Success)
+                {
+                    Toasts.ShowSuccess(result.ToMessage());
+                }
+                else
+                {
+                    Toasts.ShowError(result.ToMessage());
+                }
+
+                _selectedIds.Clear();
+                _isConfirmingBulkDelete = false;
+            }
+            finally
+            {
+                _isBulkWriting = false;
+            }
+
+            await LoadAsync();
+        }
+
+        // -- Form ---------------------------------------------------------------------
+
+        private void OpenNew()
+        {
+            // _today is midnight UTC, which the API's Normalize hands straight
+            // back — DateTime.Today would be local midnight and could land on
+            // yesterday. See Bills.razor.cs's OpenCreateModal.
+            _form = new Expense { Date = _today, Paid = true };
+            _formIsNew = true;
+        }
+
+        private void OpenEdit(Expense expense)
+        {
+            if (expense.IsFromBill)
+            {
+                return;
+            }
+
+            _form = expense.Copy();
+            _formIsNew = false;
+        }
+
+        private void CloseForm()
+        {
+            _form = null;
+            _isSaving = false;
+        }
+
+        private async Task SaveFormAsync()
+        {
+            if (_form is not { } form || _isSaving)
+            {
+                return;
+            }
+
+            _isSaving = true;
+
+            try
+            {
+                var result = _formIsNew
+                    ? await Expenses.CreateAsync(form)
+                    : await Expenses.UpdateAsync(form);
+
+                if (result.Success)
+                {
+                    Toasts.ShowSuccess(_formIsNew ? $"Added {form.Merchant}" : "Expense updated");
+                    CloseForm();
+                    await LoadAsync();
+                    return;
+                }
+
+                Toasts.ShowError(result.ToMessage(_formIsNew ? "add" : "save"));
+
+                // Someone else changed it: show what it is now, so the next save
+                // is made against the current version rather than failing again.
+                if (result.IsConflict && !_formIsNew && await Expenses.GetExpenseAsync(form.Id) is { } fresh)
+                {
+                    _form = fresh;
+                }
+
+                if (result.IsNotFound)
+                {
+                    CloseForm();
+                    await LoadAsync();
+                }
+            }
+            finally
+            {
+                _isSaving = false;
+            }
+        }
+
+        private async Task DeleteFormExpenseAsync()
+        {
+            if (_form is not { } form || _isSaving)
+            {
+                return;
+            }
+
+            _isSaving = true;
+
+            try
+            {
+                var result = await Expenses.DeleteAsync(form.Id);
+
+                // Already gone is the state the click asked for.
+                if (result.Success || result.IsNotFound)
+                {
+                    Toasts.ShowSuccess($"Deleted {form.Merchant}");
+                    CloseForm();
+                    await LoadAsync();
+                    return;
+                }
+
+                Toasts.ShowError(result.ToMessage("delete"));
+            }
+            finally
+            {
+                _isSaving = false;
+            }
+        }
+    }
+}
