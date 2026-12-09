@@ -13,6 +13,8 @@ public static class BillMapper
         DueDate = entity.DueDate,
         PaymentDue = entity.PaymentDue,
         Paid = entity.Paid,
+        Category = entity.Category,
+        IsCardPayment = entity.IsCardPayment,
         Version = entity.Version
     };
 
@@ -49,5 +51,7 @@ public static class BillMapper
         entity.DueDate = UtcDateTime.Normalize(dto.DueDate);
         entity.PaymentDue = dto.PaymentDue;
         entity.Paid = dto.Paid;
+        entity.Category = dto.Category;
+        entity.IsCardPayment = dto.IsCardPayment;
     }
 }

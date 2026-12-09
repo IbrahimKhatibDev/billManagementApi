@@ -1,4 +1,5 @@
 using BillsMinimalApi.Auth;
+using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Models;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
@@ -106,6 +107,12 @@ public class AppDbContext : IdentityDbContext<AppUser>
         bill.Property(b => b.DueDate).HasConversion(UtcConverter);
         bill.Property(b => b.CreateTime).HasConversion(UtcConverter);
         bill.Property(b => b.UpdateTime).HasConversion(NullableUtcConverter);
+
+        // The name, not the number: reordering or extending SpendingCategory must
+        // never re-file a stored row. 32 is comfortably past the longest name.
+        bill.Property(b => b.Category)
+            .HasConversion<string>()
+            .HasMaxLength(32);
     }
 
     // Every endpoint calls SaveChangesAsync, so overriding only the synchronous

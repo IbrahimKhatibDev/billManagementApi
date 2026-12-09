@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel.DataAnnotations;
+using BillsMinimalApi.Contracts;
 
 namespace BillsFrontEndBlazor.Models
 {
@@ -22,6 +23,10 @@ namespace BillsFrontEndBlazor.Models
         public decimal PaymentDue { get; set; }
 
         public bool Paid { get; set; }
+
+        public SpendingCategory Category { get; set; }
+
+        public bool IsCardPayment { get; set; }
 
         public int Version { get; set; }
     }

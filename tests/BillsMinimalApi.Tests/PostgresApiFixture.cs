@@ -186,6 +186,18 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     }
 
     /// <summary>
+    /// Runs a single-value query straight against the database, for asserting on
+    /// what is stored rather than what the API returns. The column must be
+    /// aliased <c>"Value"</c> — that is the name EF's scalar SqlQueryRaw reads.
+    /// </summary>
+    public async Task<T> QueryScalarAsync<T>(string sql)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.Database.SqlQueryRaw<T>(sql).SingleAsync();
+    }
+
+    /// <summary>
     /// Arranges one bill through the API rather than the DbContext, so it takes
     /// the same mapping and stamping path the tests are asserting against.
     /// </summary>

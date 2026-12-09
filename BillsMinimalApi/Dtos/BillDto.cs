@@ -1,5 +1,6 @@
 ﻿using System;
 using System.ComponentModel.DataAnnotations;
+using BillsMinimalApi.Contracts;
 
 namespace BillsMinimalApi.Dtos
 {
@@ -18,6 +19,11 @@ namespace BillsMinimalApi.Dtos
         public decimal PaymentDue { get; set; }
 
         public bool Paid { get; set; }
+
+        [EnumDataType(typeof(SpendingCategory), ErrorMessage = "That is not one of the categories.")]
+        public SpendingCategory Category { get; set; }
+
+        public bool IsCardPayment { get; set; }
 
         public int Version { get; set; }
     }

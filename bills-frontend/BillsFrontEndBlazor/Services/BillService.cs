@@ -451,6 +451,12 @@ namespace BillsFrontEndBlazor.Services
                     PaymentDue = bill.PaymentDue,
                     Paid = true,
                     Version = bill.Version,
+
+                    // Every field the PUT writes has to be here. Leaving these
+                    // two out would reset each bill to Other and "not a card
+                    // payment" as a side effect of marking it paid.
+                    Category = bill.Category,
+                    IsCardPayment = bill.IsCardPayment,
                 };
 
                 var result = await UpdateBillAsync(payload, ct);

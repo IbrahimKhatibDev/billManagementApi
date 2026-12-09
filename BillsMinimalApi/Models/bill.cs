@@ -1,4 +1,5 @@
 ﻿using System;
+using BillsMinimalApi.Contracts;
 
 namespace BillsMinimalApi.Models
 {
@@ -22,6 +23,19 @@ namespace BillsMinimalApi.Models
         public decimal PaymentDue { get; set; }
 
         public bool Paid { get; set; }
+
+        /// <summary>
+        /// What this bill is spending on. Every paid bill is recorded as an
+        /// expense in this category — see <c>BillSpending</c>.
+        /// </summary>
+        public SpendingCategory Category { get; set; }
+
+        /// <summary>
+        /// This bill pays off a credit card. Its charges are already expenses of
+        /// their own, so paying it records no spending: counting it would count
+        /// the same purchases twice.
+        /// </summary>
+        public bool IsCardPayment { get; set; }
 
         public int Version { get; set; }
 
