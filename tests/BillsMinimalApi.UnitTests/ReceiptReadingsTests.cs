@@ -68,6 +68,8 @@ public sealed class ReceiptReadingsTests
     [InlineData("47.494", "47.49")]
     [InlineData("47.495", "47.50")]
     [InlineData("0.01", "0.01")]
+    [InlineData("0.125", "0.13")]
+    [InlineData("0.005", "0.01")]
     public void The_total_is_rounded_to_cents(string read, string expected)
     {
         var reading = ReceiptReadings.FromRaw(Raw(total: decimal.Parse(read, CultureInfo.InvariantCulture)));
@@ -86,6 +88,14 @@ public sealed class ReceiptReadingsTests
         var reading = ReceiptReadings.FromRaw(Raw(total: decimal.Parse(read, CultureInfo.InvariantCulture)));
 
         Assert.Null(reading.Total);
+    }
+
+    [Fact]
+    public void A_total_of_half_a_cent_rounds_up_to_one_cent_and_is_kept()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(total: 0.005m));
+
+        Assert.Equal(0.01m, reading.Total);
     }
 
     [Fact]
@@ -113,6 +123,8 @@ public sealed class ReceiptReadingsTests
     [InlineData("12/03/2026")]
     [InlineData("2026-13-40")]
     [InlineData("yesterday")]
+    [InlineData("2026-12-03T10:00:00")]
+    [InlineData("2026-02-30")]
     [InlineData("")]
     [InlineData(null)]
     public void A_date_that_is_not_year_month_day_is_no_date(string? read)
@@ -136,6 +148,15 @@ public sealed class ReceiptReadingsTests
     }
 
     [Fact]
+    public void An_item_amount_rounds_half_away_from_zero_so_a_discount_goes_further_negative()
+    {
+        // Banker's rounding would give -1.00 here.
+        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item("Discount", -1.005m) }));
+
+        Assert.Equal(-1.01m, Assert.Single(reading.Items).Amount);
+    }
+
+    [Fact]
     public void A_named_line_with_no_price_is_kept_at_zero()
     {
         // The name is worth keeping for search; the user can type the price.
@@ -150,6 +171,31 @@ public sealed class ReceiptReadingsTests
         var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item(new string('b', 400), 1m) }));
 
         Assert.Equal(ReceiptReadings.MaxNameLength, Assert.Single(reading.Items).Name.Length);
+    }
+
+    [Fact]
+    public void A_merchant_longer_than_255_characters_is_cut_to_255()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: new string('a', 300)));
+
+        Assert.Equal(255, reading.Merchant!.Length);
+    }
+
+    [Fact]
+    public void A_merchant_of_exactly_255_characters_is_kept_whole()
+    {
+        var merchant = new string('a', 255);
+
+        Assert.Equal(merchant, ReceiptReadings.FromRaw(Raw(merchant: merchant)).Merchant);
+    }
+
+    [Fact]
+    public void A_date_with_surrounding_spaces_is_read_as_midnight_utc()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(date: " 2026-12-03 "));
+
+        Assert.Equal(new DateTime(2026, 12, 3, 0, 0, 0, DateTimeKind.Utc), reading.Date);
+        Assert.Equal(DateTimeKind.Utc, reading.Date!.Value.Kind);
     }
 
     [Fact]
@@ -170,6 +216,22 @@ public sealed class ReceiptReadingsTests
     {
         Assert.Equal("Faded.", ReceiptReadings.FromRaw(Raw(note: "  Faded.  ")).Note);
         Assert.Null(ReceiptReadings.FromRaw(Raw(note: "   ")).Note);
+    }
+
+    [Fact]
+    public void A_note_longer_than_500_characters_is_cut_to_500()
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(note: new string('n', 501)));
+
+        Assert.Equal(500, reading.Note!.Length);
+    }
+
+    [Fact]
+    public void A_reason_longer_than_500_characters_is_cut_to_500_in_the_note()
+    {
+        var reading = ReceiptReadings.Unreadable(new string('r', 501));
+
+        Assert.Equal(500, reading.Note!.Length);
     }
 
     [Fact]
