@@ -890,7 +890,7 @@ The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
 the answer with the daemon down is an error rather than a result. The first
 project references no test host and no Testcontainers at all — it cannot start
-one by accident — and runs in about 20ms, which makes it the thing to run while
+one by accident — and runs in about 120ms, which makes it the thing to run while
 editing a `switch` expression.
 
 What is in the unit project is what the integration suite cannot see: computed

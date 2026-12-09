@@ -2,15 +2,16 @@
 
 [![CI](https://github.com/IbrahimKhatibDev/billManagementApi/actions/workflows/ci.yml/badge.svg)](https://github.com/IbrahimKhatibDev/billManagementApi/actions/workflows/ci.yml)
 
-A bill tracking app: an ASP.NET Core Minimal API over PostgreSQL, a Blazor Server
-UI — an overview that opens on what you owe, a grouped bills list you edit in
-place, a spending ledger, and a reports page with CSV export — and an
+A bill tracking app: an ASP.NET Core Minimal API over PostgreSQL, a Blazor
+Server UI — an overview that opens on what you owe, a grouped bills list you
+edit in place, a spending ledger, and a reports page with CSV export — and an
 integration test suite that runs against a real database. Everything runs in
 Docker, on Apple Silicon and x86 alike, with no emulation.
 
-The spending ledger records purchases, each with optional line items, filed under
-a fixed set of categories. A bill you mark paid is recorded as spending too, and
-a purchase put on a credit card counts as pending until the card is paid off.
+The spending ledger records purchases, each with optional line items, filed
+under a fixed set of categories. A bill you mark paid is recorded as spending
+too, and a purchase put on a credit card counts as pending until the card is
+paid off.
 
 Accounts are per-user: you sign in, and every bill you see, edit or export is
 one of yours. That is enforced by an EF Core global query filter rather than by
@@ -68,12 +69,13 @@ with the same type the server parses it into.
 
 ## The UI
 
-The Blazor app: four pages behind a sidebar that collapses to an icon rail — and,
-in front of all four, a sign-in page. Every page's header carries a Refresh button
-and a Light/Dark switch. The Overview and Reports print the date they are reasoning
-from underneath the title, because every figure on those two pages is cut from it;
-the Bills list has no such date to print, so it says what the grouping is instead.
-Reports carries one control more than the other two, an Export CSV link.
+The Blazor app: four pages behind a sidebar that collapses to an icon rail —
+and, in front of all four, a sign-in page. Every page's header carries a Refresh
+button and a Light/Dark switch. The Overview and Reports print the date they are
+reasoning from underneath the title, because every figure on those two pages is
+cut from it; the Bills list has no such date to print, so it says what the
+grouping is instead. Reports carries one control more than the other three, an
+Export CSV link.
 
 | Page | Route | What it does |
 |---|---|---|
@@ -129,10 +131,13 @@ call:
 
 <img src="docs/screenshots/spending-phone.png" width="300" alt="The Spending page on a phone: the month's total and what is pending, categories ranked by cost, and the month's purchases">
 
-The page is built for a phone first: it is laid out at 390px, every tap target is
-at least 44px, and the wider layouts are added on top of that. It shows one month
-at a time with two figures, **Spent** and **Pending**, then the categories ranked
-by cost, then the month's purchases, each of which opens to show its items.
+The page is built for a phone first: it is laid out at 390px, its own buttons,
+chips, checkboxes and pickers are all at least 44px tall, and the wider layouts
+are added on top of that. It shows one month at a time with two figures,
+**Spent** and **Pending**, then the categories ranked by cost, then the month's
+purchases, each with an items toggle to show what was on the receipt. Tap a
+purchase to edit it; one recorded from a bill can only be changed through its
+bill.
 
 A bill you mark paid records an expense of its own, dated the day you paid it,
 and the page shows it as "from bill". It follows the bill's later edits, and it
@@ -144,9 +149,9 @@ Pending means a purchase that is still on a card. It counts in the month's
 total all the same, because the money is spent. The Pending figure covers every
 month, since what you still owe on your cards does not reset on the 1st.
 
-The search box reaches item names as well as stores, and looks across every month
-rather than the one on screen, so while you are searching the month switcher, the
-figures and the category ranking are hidden.
+The search box reaches item names as well as stores, and looks across every
+month rather than the one on screen, so while you are searching the month
+switcher, the figures and the category ranking are hidden.
 
 ![The Spending page on a desktop](docs/screenshots/spending.png)
 
@@ -276,18 +281,17 @@ without a token, and one user getting **404** rather than 403 on another user's
 bill for GET, PUT and DELETE alike. 403 would confirm the bill exists, which is a
 thing user B should not be able to learn.
 
-**318 unit tests** over the arithmetic underneath it: the report date presets, the
-reports page's derived figures, the query-string writer, the UTC normalisation
-rule, the natural-language bill parser, the spending categories, the decision
-that turns a bill into spending, the month windows, the category ranking, the
-demo purchases, and the geometry behind every chart — bar heights, the timeline's
-"now" marker, which month labels survive a crowded axis.
-These are the parts an integration test cannot see, and the parts that fail
-silently: a bar drawn past its baseline looks like a rendering quirk rather than a
-bug.
+**318 unit tests** over the arithmetic underneath it: the report date presets,
+the reports page's derived figures, the query-string writer, the UTC
+normalisation rule, the natural-language bill parser, the spending categories,
+the decision that turns a bill into spending, the month windows, the category
+ranking, the demo purchases, and the geometry behind every chart — bar heights,
+the timeline's "now" marker, which month labels survive a crowded axis. These
+are the parts an integration test cannot see, and the parts that fail silently:
+a bar drawn past its baseline looks like a rendering quirk rather than a bug.
 
 ```bash
-dotnet test tests/BillsMinimalApi.UnitTests   # no Docker, ~20ms
+dotnet test tests/BillsMinimalApi.UnitTests   # no Docker, ~120ms
 ```
 
 **The integration tests need a running Docker daemon.** They use

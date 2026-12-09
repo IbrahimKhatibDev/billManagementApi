@@ -2,9 +2,9 @@
 
 A bill tracking UI built with **Blazor Server** over an **ASP.NET Core Minimal
 API**. Four pages — an overview that opens on what you owe, a grouped bills list
-you edit in place, a spending ledger, and a reports page with CSV export — behind a collapsible
-sidebar, and behind a sign-in page: bills belong to the account that created
-them, so there is nothing to show until you are somebody.
+you edit in place, a spending ledger, and a reports page with CSV export —
+behind a collapsible sidebar, and behind a sign-in page: bills belong to the
+account that created them, so there is nothing to show until you are somebody.
 
 **Zero external dependencies at runtime.** Bootstrap 5.3 and the Phosphor icon
 font are vendored under `wwwroot/css/`, so the project carries no NuGet
@@ -293,43 +293,46 @@ row is excluded from the bulk call, so the two paths cannot race on the same row
 A month of purchases, where the money went, and what is still on credit. It sits
 between Bills and Reports in the sidebar.
 
-- **Two figures** — **Spent** for the month, with the purchase count as its note,
-  and **Pending · all months**. Pending is what is still on a card; it is in the
-  month's spent figure too, but the pending figure does not reset on the 1st
+- **Two figures** — **Spent** for the month, with the purchase count as its
+  note, and **Pending · all months**. Pending is what is still on a card; it is
+  in the month's spent figure too, but the pending figure does not reset on the
+  1st
 - **Where it went** — `CategoryBreakdown` ranks the month's categories by cost,
   each with its share of the month
-- **The purchases** — `ExpenseGroup` lists them newest first, a month to a group,
-  each row opening to show its items. Narrow them with the All / Pending chips
-  and a category filter. A pending row carries a pill that asks before it marks
-  the purchase paid, the same arm-then-commit the Bills page's status pill uses;
+- **The purchases** — `ExpenseGroup` lists them newest first, a month to a
+  group, each with an items toggle to show what was on the receipt; tapping a
+  row opens it for editing. Narrow them with the All / Pending chips and a
+  category filter. A pending row carries a pill that asks before it marks the
+  purchase paid, the same arm-then-commit the Bills page's status pill uses;
   select several and the bulk bar above the list marks them paid or deletes them
   together
-- **Search** reaches store names and item names, across every month. While you are
-  searching, the month switcher, the figures and the category ranking are hidden,
-  because the results are not from one month; the list says when it is showing the
-  newest 200 of more
-- **Add and edit** — `ExpenseForm` opens as a modal that fills a phone screen. It
-  takes a store, date, total, category, whether it is paid, and any number of
+- **Search** reaches store names and item names, across every month. While you
+  are searching, the month switcher, the figures and the category ranking are
+  hidden, because the results are not from one month; the list says when it is
+  showing the newest 200 of more
+- **Add and edit** — `ExpenseForm` opens as a modal that fills a phone screen.
+  It takes a store, date, total, category, whether it is paid, and any number of
   items; an item's amount can be negative for a discount line
 - **From a bill** — a bill marked paid shows up here, tagged "from bill". It
   cannot be edited or deleted from this page (the API would answer 409, so the
   page does not offer it), and it has nothing to select. Change the bill and the
   expense follows
 
-Categories are picked with `CategoryPicker`, a native `<select>`, so a phone gets
-its own wheel rather than a menu drawn in markup. The Bills page uses the same
-component on each row; a bill ticked as a credit card payment shows a "card
+Categories are picked with `CategoryPicker`, a native `<select>`, so a phone
+gets its own picker rather than a menu drawn in markup. The Bills page uses the
+same component on each row; a bill ticked as a credit card payment shows a "card
 payment" tag in its place, and paying it records no spending.
 
-Every tap target on the page is at least 44px.
+The page's own buttons, chips, checkboxes and pickers are all at least 44px
+tall.
 
 ![The Spending page on a desktop](../../docs/screenshots/spending.png)
 
 #### Phone first
 
 The Spending page's base CSS is the 390px layout, and it widens with `min-width`
-container queries. That is the opposite of the older pages, which are written for
-a wide card and narrow with `max-width` queries. The page's root is a
+container queries. That is the opposite of the older pages, which are written
+for a wide card and narrow with `max-width` queries. The page's root is a
 `container-type: inline-size` like theirs, so it still asks how much room it has
 rather than how big the window is — but it asks from the small end, and the
 phone layout is the one that is never overridden.
@@ -551,10 +554,10 @@ pages. Toasts dismiss themselves after four seconds.
       is created
 - [x] Multi-select with a bulk action bar above the list
 - [x] Spending — a month of purchases with items, a category ranking, pending on
-      credit, and search by store or item across every month; paid bills count as
-      spending
-- [x] A category on every bill, and a credit card payment tag that keeps it out of
-      the ledger
+      credit, and search by store or item across every month; paid bills count
+      as spending
+- [x] A category on every bill, and a credit card payment tag that keeps it out
+      of the ledger
 - [x] Reports — headline figures, the typical bill, size bands, paid rate by
       month, and who you owe
 - [x] CSV export of the selected report range
