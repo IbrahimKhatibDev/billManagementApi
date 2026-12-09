@@ -171,8 +171,11 @@ public static class ReceiptReadings
         return trimmed[..length].TrimEnd();
     }
 
+    // Adding 0.00m raises the scale to two places and never changes the value:
+    // a decimal keeps the scale it was written with, and the API and the form
+    // show it as is, so 83.6 would otherwise appear as 83.6 and not 83.60.
     private static decimal? Cents(decimal? value) =>
-        value is { } amount ? Math.Round(amount, 2, MidpointRounding.AwayFromZero) : null;
+        value is { } amount ? Math.Round(amount, 2, MidpointRounding.AwayFromZero) + 0.00m : null;
 
     private static DateTime? ResolveDate(DateTime? read, bool? orderClear, DateOnly today)
     {

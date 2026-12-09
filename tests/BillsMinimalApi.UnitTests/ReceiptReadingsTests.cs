@@ -55,6 +55,25 @@ public sealed class ReceiptReadingsTests
     }
 
     [Fact]
+    public void Every_amount_has_two_decimal_places_however_the_model_wrote_it()
+    {
+        var reading = ReceiptReadings.FromRaw(
+            Raw(total: 83.6m, items: new()
+            {
+                Item("Refund", -3.0m),
+                Item("Whole", 18m),
+                Item("Exact", 4.75m),
+                Item("Half a cent", 1.005m),
+            }),
+            Today);
+
+        Assert.Equal("83.60", reading.Total!.Value.ToString(CultureInfo.InvariantCulture));
+        Assert.Equal(
+            new[] { "-3.00", "18.00", "4.75", "1.01" },
+            reading.Items.Select(item => item.Amount.ToString(CultureInfo.InvariantCulture)));
+    }
+
+    [Fact]
     public void A_clean_reading_comes_through_as_it_was_read()
     {
         var reading = ReceiptReadings.FromRaw(Raw(

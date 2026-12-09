@@ -72,6 +72,23 @@ public class ReceiptReadTests : ApiTestBase
         Assert.Contains($"\"category\":{(int)SpendingCategory.Dining}", json);
     }
 
+    [Fact]
+    public async Task Amounts_are_written_with_two_decimals()
+    {
+        Reader.Returns(new RawReceiptReading
+        {
+            Merchant = "Cafe",
+            Total = 83.6m,
+            Items = new() { new() { Name = "Refund", Amount = -3.0m } },
+        });
+
+        var response = await Client.PostAsync(Routes.ReceiptRead, TestPhotos.Jpegs(1));
+        var json = await response.Content.ReadAsStringAsync();
+
+        Assert.Contains("\"total\":83.60", json);
+        Assert.Contains("\"amount\":-3.00", json);
+    }
+
     [Theory]
     [InlineData("Pets")]
     [InlineData("Gas & Transport")]
