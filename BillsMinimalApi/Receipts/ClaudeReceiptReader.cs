@@ -24,7 +24,6 @@ public sealed class ClaudeReceiptReader : IReceiptReader
 
     private readonly AnthropicClient _client;
     private readonly string _model;
-    private readonly TimeProvider _timeProvider;
     private readonly ILogger<ClaudeReceiptReader> _logger;
     private readonly TimeSpan _timeout;
 
@@ -33,13 +32,11 @@ public sealed class ClaudeReceiptReader : IReceiptReader
     public ClaudeReceiptReader(
         AnthropicClient client,
         IOptions<ReceiptOptions> options,
-        TimeProvider timeProvider,
         ILogger<ClaudeReceiptReader> logger,
         TimeSpan? timeout = null)
     {
         _client = client;
         _model = options.Value.Model;
-        _timeProvider = timeProvider;
         _logger = logger;
         _timeout = timeout ?? Timeout;
     }
@@ -51,15 +48,11 @@ public sealed class ClaudeReceiptReader : IReceiptReader
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_timeout);
 
-        // The UTC date, which is never behind a Canadian local date, so "on or
-        // before today" holds for a receipt printed today.
-        var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
-
         BetaMessage response;
 
         try
         {
-            response = await _client.Beta.Messages.Create(ReceiptRequest.Build(_model, images, today), deadline.Token);
+            response = await _client.Beta.Messages.Create(ReceiptRequest.Build(_model, images), deadline.Token);
         }
         catch (Exception ex) when (ex is AnthropicException or HttpRequestException or JsonException or OperationCanceledException)
         {

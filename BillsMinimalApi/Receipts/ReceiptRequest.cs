@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using Anthropic.Models.Beta.Messages;
 using BillsMinimalApi.Contracts;
@@ -32,7 +31,9 @@ public static class ReceiptRequest
 
         merchant: The name of the store or business, as a person would say it ("Corner Grocery", not the legal entity or the branch number).
 
-        date: The date of the purchase, written as YYYY-MM-DD. Receipts here are Canadian, and a numeric date can be month/day/year, day/month/year or year/month/day. Use what the receipt makes clear first: a named month, a number above 12 (which can only be the day), a four-digit year written first (as in 2026-12-03), or a French-language receipt, which is usually day first. When the order is still unclear, choose the reading that falls on or before today's date, which is given after these instructions, and is nearest to it. A two-digit year is in the 2000s. If the receipt shows no year, leave date null.
+        date: The date of the purchase, written as YYYY-MM-DD. A two-digit year is in the 2000s. If the receipt shows no year, leave date null.
+
+        dateOrderClear: Receipts here are Canadian, and a numeric date can be month/day/year, day/month/year or year/month/day. true when the receipt makes clear which number is the day and which the month: a named month, a number above 12 (which can only be the day), a four-digit year written first (as in 2026-12-03), or a French-language receipt, which is usually day first. false when the date is all numbers and could be read either way round; then write date in either order, because the app chooses between the two readings itself. Do not mention the order of the date in note.
 
         total: The amount actually charged, with tax and any tip included and discounts taken off. This is the final total, not the subtotal, and not the cash handed over or the change given. A plain number with no currency sign.
 
@@ -69,14 +70,14 @@ public static class ReceiptRequest
 
     /// <summary>
     /// The request for these photos: each as a base64 image block, in order,
-    /// then the instructions, then today's date, which the instructions refer
-    /// to and which is its own block so that <see cref="Instructions"/> stays
-    /// a constant; the answer constrained to <see cref="Schema"/>;
-    /// effort low, because this is reading rather than reasoning.
+    /// then the instructions; the answer constrained to <see cref="Schema"/>;
+    /// effort low, because this is reading rather than reasoning. Today's date
+    /// is not sent: choosing between day/month and month/day is the app's job
+    /// (<see cref="ReceiptReadings.FromRaw"/>), not the model's.
     /// </summary>
-    public static MessageCreateParams Build(string model, IReadOnlyList<ReceiptImage> images, DateOnly today)
+    public static MessageCreateParams Build(string model, IReadOnlyList<ReceiptImage> images)
     {
-        var content = new List<BetaContentBlockParam>(images.Count + 2);
+        var content = new List<BetaContentBlockParam>(images.Count + 1);
 
         foreach (var image in images)
         {
@@ -91,10 +92,6 @@ public static class ReceiptRequest
         }
 
         content.Add(new BetaTextBlockParam { Text = Instructions });
-        content.Add(new BetaTextBlockParam
-        {
-            Text = $"Today's date is {today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.",
-        });
 
         return new MessageCreateParams
         {
@@ -151,6 +148,7 @@ public static class ReceiptRequest
             {
                 merchant = Nullable("string"),
                 date = Nullable("string"),
+                dateOrderClear = new { type = "boolean" },
                 total = Nullable("number"),
                 category = new
                 {
@@ -174,7 +172,7 @@ public static class ReceiptRequest
                 },
                 note = Nullable("string"),
             },
-            required = new[] { "merchant", "date", "total", "category", "items", "note" },
+            required = new[] { "merchant", "date", "dateOrderClear", "total", "category", "items", "note" },
             additionalProperties = false,
         };
 

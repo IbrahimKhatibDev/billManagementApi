@@ -15,7 +15,8 @@ public sealed class ReceiptReading
 
     public string? Merchant { get; set; }
 
-    /// <summary>Midnight UTC.</summary>
+    /// <summary>Midnight UTC. When the receipt's numbers could be read either
+    /// way round, the reading on or before today that is nearest to it.</summary>
     public DateTime? Date { get; set; }
 
     public decimal? Total { get; set; }
@@ -63,6 +64,11 @@ public sealed class RawReceiptReading
     /// <summary><c>YYYY-MM-DD</c>.</summary>
     public string? Date { get; set; }
 
+    /// <summary>False when the date's numbers could be day/month or
+    /// month/day and nothing on the receipt says which. Missing counts as
+    /// true: the date is taken as read.</summary>
+    public bool? DateOrderClear { get; set; }
+
     public decimal? Total { get; set; }
 
     /// <summary>A <see cref="SpendingCategory"/> member name.</summary>
@@ -104,7 +110,9 @@ public static class ReceiptReadings
         Note = Clean(note, MaxNoteLength) ?? CouldNotRead,
     };
 
-    public static ReceiptReading FromRaw(RawReceiptReading? raw)
+    /// <param name="today">The UTC date, which is never behind a Canadian
+    /// local date. It settles a date whose order is unclear.</param>
+    public static ReceiptReading FromRaw(RawReceiptReading? raw, DateOnly today)
     {
         if (raw is null)
         {
@@ -114,7 +122,7 @@ public static class ReceiptReadings
         var reading = new ReceiptReading
         {
             Merchant = Clean(raw.Merchant, MaxNameLength),
-            Date = ParseDate(raw.Date),
+            Date = ResolveDate(ParseDate(raw.Date), raw.DateOrderClear, today),
             Total = Cents(raw.Total) is { } total && total >= 0.01m ? total : null,
             Category = SpendingCategories.TryParse(raw.Category, out var category)
                 ? category
@@ -165,6 +173,32 @@ public static class ReceiptReadings
 
     private static decimal? Cents(decimal? value) =>
         value is { } amount ? Math.Round(amount, 2, MidpointRounding.AwayFromZero) : null;
+
+    private static DateTime? ResolveDate(DateTime? read, bool? orderClear, DateOnly today)
+    {
+        if (read is not { } date || orderClear is not false)
+        {
+            return read;
+        }
+
+        // Only one reading when the day is above 12 or equals the month.
+        if (date.Day > 12 || date.Day == date.Month)
+        {
+            return read;
+        }
+
+        var swapped = new DateTime(date.Year, date.Day, date.Month, 0, 0, 0, DateTimeKind.Utc);
+        var limit = today.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+
+        // Of the readings on or before today, the later one; if neither is, as read.
+        return (date <= limit, swapped <= limit) switch
+        {
+            (true, true) => date > swapped ? date : swapped,
+            (true, false) => date,
+            (false, true) => swapped,
+            _ => date,
+        };
+    }
 
     private static DateTime? ParseDate(string? value) =>
         DateTime.TryParseExact(

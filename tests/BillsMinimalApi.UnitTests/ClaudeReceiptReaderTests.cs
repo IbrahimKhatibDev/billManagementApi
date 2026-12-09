@@ -70,11 +70,6 @@ public sealed class ClaudeReceiptReaderTests
         throw new InvalidOperationException("unreachable");
     }
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => now;
-    }
-
     private sealed class CapturingLogger : ILogger<ClaudeReceiptReader>
     {
         public List<string> Lines { get; } = new();
@@ -109,7 +104,6 @@ public sealed class ClaudeReceiptReaderTests
         var reader = new ClaudeReceiptReader(
             client,
             Options.Create(new ReceiptOptions { Model = Model }),
-            new FixedTimeProvider(new DateTimeOffset(2026, 12, 9, 3, 30, 0, TimeSpan.Zero)),
             logger,
             timeout);
 
@@ -152,13 +146,13 @@ public sealed class ClaudeReceiptReaderTests
     }
 
     [Fact]
-    public async Task The_request_carries_todays_date_from_the_time_provider()
+    public async Task The_request_does_not_carry_todays_date()
     {
         var (reader, handler, _) = ReaderFor(_ => Answer(Message(GoodReading)));
 
         await reader.ReadAsync(new[] { Photo }, CancellationToken.None);
 
-        Assert.Contains("Today's date is 2026-12-09.", Assert.Single(handler.Bodies));
+        Assert.DoesNotContain("Today's date", Assert.Single(handler.Bodies));
     }
 
     [Fact]
@@ -265,7 +259,6 @@ public sealed class ClaudeReceiptReaderTests
     {
         using var provider = new ServiceCollection()
             .AddLogging()
-            .AddSingleton(TimeProvider.System)
             .AddSingleton(Options.Create(new ReceiptOptions()))
             .AddSingleton(new AnthropicClient { ApiKey = "test-key", BaseUrl = "https://stub.invalid" })
             .AddSingleton<ClaudeReceiptReader>()

@@ -10,9 +10,12 @@ namespace BillsMinimalApi.UnitTests;
 /// </summary>
 public sealed class ReceiptReadingsTests
 {
+    private static readonly DateOnly Today = new(2026, 12, 9);
+
     private static RawReceiptReading Raw(
         string? merchant = "Corner Grocery",
         string? date = "2026-12-03",
+        bool? dateOrderClear = null,
         decimal? total = 47.49m,
         string? category = "Groceries",
         List<RawReceiptItem>? items = null,
@@ -20,6 +23,7 @@ public sealed class ReceiptReadingsTests
     {
         Merchant = merchant,
         Date = date,
+        DateOrderClear = dateOrderClear,
         Total = total,
         Category = category,
         Items = items,
@@ -28,12 +32,34 @@ public sealed class ReceiptReadingsTests
 
     private static RawReceiptItem Item(string? name, decimal? amount) => new() { Name = name, Amount = amount };
 
+    [Theory]
+    [InlineData("2026-08-12", false, "2026-12-08")] // the live case: read as 12 August, the receipt meant 8 December
+    [InlineData("2026-12-08", false, "2026-12-08")]
+    [InlineData("2026-03-12", false, "2026-12-03")]
+    [InlineData("2026-12-10", false, "2026-10-12")] // as read it is after today
+    [InlineData("2026-09-12", false, "2026-12-09")] // today itself counts as on or before
+    [InlineData("2027-01-02", false, "2027-01-02")] // both readings are after today: kept as read
+    [InlineData("2026-12-25", false, "2026-12-25")] // a day above 12 has one reading
+    [InlineData("2026-05-05", false, "2026-05-05")] // the same both ways
+    [InlineData("2026-08-12", true, "2026-08-12")]
+    [InlineData("2026-08-12", null, "2026-08-12")]
+    [InlineData(null, false, null)]
+    public void An_unclear_date_order_is_settled_by_the_server_nearest_on_or_before_today(
+        string? read, bool? dateOrderClear, string? expected)
+    {
+        var reading = ReceiptReadings.FromRaw(Raw(date: read, dateOrderClear: dateOrderClear), Today);
+
+        Assert.Equal(
+            expected is null ? null : DateTime.SpecifyKind(DateTime.Parse(expected, CultureInfo.InvariantCulture), DateTimeKind.Utc),
+            reading.Date);
+    }
+
     [Fact]
     public void A_clean_reading_comes_through_as_it_was_read()
     {
         var reading = ReceiptReadings.FromRaw(Raw(
             items: new() { Item("Bananas", 1.20m), Item("Coupon", -1.00m) },
-            note: "Two item prices were unreadable."));
+            note: "Two item prices were unreadable."), Today);
 
         Assert.True(reading.Readable);
         Assert.Equal("Corner Grocery", reading.Merchant);
@@ -50,7 +76,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void The_merchant_is_trimmed_and_cut_to_what_an_expense_allows()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(merchant: "  " + new string('a', 300) + "  "));
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: "  " + new string('a', 300) + "  "), Today);
 
         Assert.Equal(ReceiptReadings.MaxNameLength, reading.Merchant!.Length);
     }
@@ -61,7 +87,7 @@ public sealed class ReceiptReadingsTests
     [InlineData("   ")]
     public void A_blank_merchant_is_no_merchant(string? merchant)
     {
-        Assert.Null(ReceiptReadings.FromRaw(Raw(merchant: merchant)).Merchant);
+        Assert.Null(ReceiptReadings.FromRaw(Raw(merchant: merchant), Today).Merchant);
     }
 
     [Theory]
@@ -72,7 +98,7 @@ public sealed class ReceiptReadingsTests
     [InlineData("0.005", "0.01")]
     public void The_total_is_rounded_to_cents(string read, string expected)
     {
-        var reading = ReceiptReadings.FromRaw(Raw(total: decimal.Parse(read, CultureInfo.InvariantCulture)));
+        var reading = ReceiptReadings.FromRaw(Raw(total: decimal.Parse(read, CultureInfo.InvariantCulture)), Today);
 
         Assert.Equal(decimal.Parse(expected, CultureInfo.InvariantCulture), reading.Total);
     }
@@ -85,7 +111,7 @@ public sealed class ReceiptReadingsTests
     {
         // The expense form refuses anything under 0.01, so a zero here would
         // only be a field the user has to clear before typing the real one.
-        var reading = ReceiptReadings.FromRaw(Raw(total: decimal.Parse(read, CultureInfo.InvariantCulture)));
+        var reading = ReceiptReadings.FromRaw(Raw(total: decimal.Parse(read, CultureInfo.InvariantCulture)), Today);
 
         Assert.Null(reading.Total);
     }
@@ -93,7 +119,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void A_total_of_half_a_cent_rounds_up_to_one_cent_and_is_kept()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(total: 0.005m));
+        var reading = ReceiptReadings.FromRaw(Raw(total: 0.005m), Today);
 
         Assert.Equal(0.01m, reading.Total);
     }
@@ -101,7 +127,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void A_missing_total_stays_missing()
     {
-        Assert.Null(ReceiptReadings.FromRaw(Raw(total: null)).Total);
+        Assert.Null(ReceiptReadings.FromRaw(Raw(total: null), Today).Total);
     }
 
     [Theory]
@@ -116,7 +142,7 @@ public sealed class ReceiptReadingsTests
     public void The_category_is_read_by_member_name_and_anything_else_is_Other(
         string? read, SpendingCategory expected)
     {
-        Assert.Equal(expected, ReceiptReadings.FromRaw(Raw(category: read)).Category);
+        Assert.Equal(expected, ReceiptReadings.FromRaw(Raw(category: read), Today).Category);
     }
 
     [Theory]
@@ -129,7 +155,7 @@ public sealed class ReceiptReadingsTests
     [InlineData(null)]
     public void A_date_that_is_not_year_month_day_is_no_date(string? read)
     {
-        Assert.Null(ReceiptReadings.FromRaw(Raw(date: read)).Date);
+        Assert.Null(ReceiptReadings.FromRaw(Raw(date: read), Today).Date);
     }
 
     [Fact]
@@ -141,7 +167,7 @@ public sealed class ReceiptReadingsTests
             Item(null, 2.00m),
             Item("   ", 3.00m),
             Item("  Bread  ", 3.255m),
-        }));
+        }), Today);
 
         Assert.Equal(new[] { "Milk", "Bread" }, reading.Items.Select(i => i.Name));
         Assert.Equal(3.26m, reading.Items[1].Amount);
@@ -151,7 +177,7 @@ public sealed class ReceiptReadingsTests
     public void An_item_amount_rounds_half_away_from_zero_so_a_discount_goes_further_negative()
     {
         // Banker's rounding would give -1.00 here.
-        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item("Discount", -1.005m) }));
+        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item("Discount", -1.005m) }), Today);
 
         Assert.Equal(-1.01m, Assert.Single(reading.Items).Amount);
     }
@@ -160,7 +186,7 @@ public sealed class ReceiptReadingsTests
     public void A_named_line_with_no_price_is_kept_at_zero()
     {
         // The name is worth keeping for search; the user can type the price.
-        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item("Smudged line", null) }));
+        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item("Smudged line", null) }), Today);
 
         Assert.Equal(0m, Assert.Single(reading.Items).Amount);
     }
@@ -168,7 +194,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void An_item_name_is_cut_to_what_an_expense_allows()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item(new string('b', 400), 1m) }));
+        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item(new string('b', 400), 1m) }), Today);
 
         Assert.Equal(ReceiptReadings.MaxNameLength, Assert.Single(reading.Items).Name.Length);
     }
@@ -176,7 +202,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void A_merchant_longer_than_255_characters_is_cut_to_255()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(merchant: new string('a', 300)));
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: new string('a', 300)), Today);
 
         Assert.Equal(255, reading.Merchant!.Length);
     }
@@ -186,13 +212,13 @@ public sealed class ReceiptReadingsTests
     {
         var merchant = new string('a', 255);
 
-        Assert.Equal(merchant, ReceiptReadings.FromRaw(Raw(merchant: merchant)).Merchant);
+        Assert.Equal(merchant, ReceiptReadings.FromRaw(Raw(merchant: merchant), Today).Merchant);
     }
 
     [Fact]
     public void A_date_with_surrounding_spaces_is_read_as_midnight_utc()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(date: " 2026-12-03 "));
+        var reading = ReceiptReadings.FromRaw(Raw(date: " 2026-12-03 "), Today);
 
         Assert.Equal(new DateTime(2026, 12, 3, 0, 0, 0, DateTimeKind.Utc), reading.Date);
         Assert.Equal(DateTimeKind.Utc, reading.Date!.Value.Kind);
@@ -204,7 +230,7 @@ public sealed class ReceiptReadingsTests
         var items = new List<RawReceiptItem> { Item(null, 1m) };
         items.AddRange(Enumerable.Range(1, 250).Select(n => Item($"Item {n}", 1m)));
 
-        var reading = ReceiptReadings.FromRaw(Raw(items: items));
+        var reading = ReceiptReadings.FromRaw(Raw(items: items), Today);
 
         Assert.Equal(ReceiptReadings.MaxItems, reading.Items.Count);
         Assert.Equal("Item 1", reading.Items[0].Name);
@@ -214,15 +240,15 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void The_note_is_trimmed_and_a_blank_one_is_no_note()
     {
-        Assert.Equal("Faded.", ReceiptReadings.FromRaw(Raw(note: "  Faded.  ")).Note);
-        Assert.Null(ReceiptReadings.FromRaw(Raw(note: "   ")).Note);
+        Assert.Equal("Faded.", ReceiptReadings.FromRaw(Raw(note: "  Faded.  "), Today).Note);
+        Assert.Null(ReceiptReadings.FromRaw(Raw(note: "   "), Today).Note);
     }
 
     [Fact]
     public void A_merchant_is_cut_before_a_two_part_character_rather_than_through_it()
     {
         // The emoji's first half sits at index 254, the last place that fits.
-        var reading = ReceiptReadings.FromRaw(Raw(merchant: new string('a', 254) + "😀 and more"));
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: new string('a', 254) + "😀 and more"), Today);
 
         Assert.Equal(new string('a', 254), reading.Merchant);
         Assert.Equal(254, reading.Merchant!.Length);
@@ -232,7 +258,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void An_item_name_is_cut_before_a_two_part_character_rather_than_through_it()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item(new string('b', 254) + "😀 and more", 1m) }));
+        var reading = ReceiptReadings.FromRaw(Raw(items: new() { Item(new string('b', 254) + "😀 and more", 1m) }), Today);
 
         var name = Assert.Single(reading.Items).Name;
         Assert.Equal(new string('b', 254), name);
@@ -243,7 +269,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void A_note_is_cut_before_a_two_part_character_rather_than_through_it()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(note: new string('n', 499) + "😀 and more"));
+        var reading = ReceiptReadings.FromRaw(Raw(note: new string('n', 499) + "😀 and more"), Today);
 
         Assert.Equal(new string('n', 499), reading.Note);
         Assert.Equal(499, reading.Note!.Length);
@@ -253,7 +279,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void A_note_longer_than_500_characters_is_cut_to_500()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(note: new string('n', 501)));
+        var reading = ReceiptReadings.FromRaw(Raw(note: new string('n', 501)), Today);
 
         Assert.Equal(500, reading.Note!.Length);
     }
@@ -269,7 +295,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void A_reading_with_no_store_no_total_and_no_items_is_not_readable()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(merchant: null, total: null, note: "This is a photo of a cat."));
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: null, total: null, note: "This is a photo of a cat."), Today);
 
         Assert.False(reading.Readable);
         Assert.Equal("This is a photo of a cat.", reading.Note);
@@ -278,7 +304,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void An_unreadable_reading_with_no_note_says_so_itself()
     {
-        var reading = ReceiptReadings.FromRaw(Raw(merchant: null, total: null));
+        var reading = ReceiptReadings.FromRaw(Raw(merchant: null, total: null), Today);
 
         Assert.False(reading.Readable);
         Assert.Equal(ReceiptReadings.CouldNotRead, reading.Note);
@@ -293,7 +319,7 @@ public sealed class ReceiptReadingsTests
         var reading = ReceiptReadings.FromRaw(Raw(
             merchant: merchant,
             total: total is null ? null : decimal.Parse(total, CultureInfo.InvariantCulture),
-            items: withItem ? new() { Item("Milk", 4.50m) } : null));
+            items: withItem ? new() { Item("Milk", 4.50m) } : null), Today);
 
         Assert.True(reading.Readable);
     }
@@ -301,7 +327,7 @@ public sealed class ReceiptReadingsTests
     [Fact]
     public void No_reading_at_all_is_unreadable()
     {
-        var reading = ReceiptReadings.FromRaw(null);
+        var reading = ReceiptReadings.FromRaw(null, Today);
 
         Assert.False(reading.Readable);
         Assert.Equal(ReceiptReadings.CouldNotRead, reading.Note);

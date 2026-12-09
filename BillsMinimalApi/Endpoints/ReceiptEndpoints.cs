@@ -30,6 +30,7 @@ public static class ReceiptEndpoints
             IReceiptReader reader,
             AppDbContext db,
             ILoggerFactory loggers,
+            TimeProvider time,
             CancellationToken cancellationToken) =>
         {
             var photos = files.GetFiles(ImageUploadRules.FieldName);
@@ -63,8 +64,12 @@ public static class ReceiptEndpoints
                 result = ReceiptReaderResult.Failed(ReceiptReadings.CouldNotRead);
             }
 
+            // The UTC date, which is never behind a Canadian local date, so "on or
+            // before today" holds for a receipt printed today.
+            var today = DateOnly.FromDateTime(time.GetUtcNow().UtcDateTime);
+
             var reading = result.Reading is { } raw
-                ? ReceiptReadings.FromRaw(raw)
+                ? ReceiptReadings.FromRaw(raw, today)
                 : ReceiptReadings.Unreadable(result.FailureReason);
 
             if (reading is { Readable: true, Date: { } date, Total: { } total })

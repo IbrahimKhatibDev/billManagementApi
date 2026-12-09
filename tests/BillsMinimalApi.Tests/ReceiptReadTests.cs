@@ -110,6 +110,39 @@ public class ReceiptReadTests : ApiTestBase
             "SELECT COUNT(*)::int AS \"Value\" FROM \"ReceiptPhotos\""));
     }
 
+    [Fact]
+    public async Task An_unclear_date_order_is_settled_against_the_servers_clock_and_duplicates_use_the_result()
+    {
+        // The latest date on or before today whose day is 12 or below and
+        // differs from its month. Its swapped reading is then either after
+        // today or earlier than it, so the answer is always this date.
+        var d = DateTime.UtcNow.Date;
+
+        while (d.Day > 12 || d.Day == d.Month)
+        {
+            d = d.AddDays(-1);
+        }
+
+        d = DateTime.SpecifyKind(d, DateTimeKind.Utc);
+
+        await Fixture.SaveExpensesAsync(Fixture.Purchase("Already saved", d, total: 20.50m));
+
+        var swapped = new DateTime(d.Year, d.Day, d.Month, 0, 0, 0, DateTimeKind.Utc);
+
+        Reader.Returns(new RawReceiptReading
+        {
+            Merchant = "Corner Grocery",
+            Date = swapped.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            DateOrderClear = false,
+            Total = 20.50m,
+        });
+
+        var reading = await ReadAsync();
+
+        Assert.Equal(d, reading.Date);
+        Assert.Equal(new[] { "Already saved" }, reading.PossibleDuplicates.Select(p => p.Merchant));
+    }
+
     // -- No reading ---------------------------------------------------------------
 
     [Theory]

@@ -15,6 +15,9 @@ public static class ReceiptSetup
     {
         services.Configure<ReceiptOptions>(configuration.GetSection(ReceiptOptions.SectionName));
 
+        // The read route settles an unclear date against the clock, key or no key.
+        services.TryAddSingleton(TimeProvider.System);
+
         // The environment and nowhere else — not IConfiguration, which would
         // also read it out of appsettings.json if somebody put it there.
         var apiKey = Environment.GetEnvironmentVariable(ReceiptOptions.ApiKeyVariable);
@@ -24,8 +27,6 @@ public static class ReceiptSetup
             services.AddSingleton<IReceiptReader, UnconfiguredReceiptReader>();
             return services;
         }
-
-        services.TryAddSingleton(TimeProvider.System);
 
         // One client for the process: it owns an HttpClient.
         services.AddSingleton(new AnthropicClient { ApiKey = apiKey.Trim() });
