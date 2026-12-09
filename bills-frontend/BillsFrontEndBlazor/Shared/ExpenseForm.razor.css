@@ -1,0 +1,89 @@
+/* EditForm renders the <form> itself, between .modal-content and the header,
+   body and footer — which breaks the flex column modal-dialog-scrollable relies
+   on to make the body the part that scrolls. The form takes that role instead.
+   ::deep because the <form> element is EditForm's markup, not this file's. */
+.modal-content ::deep form {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.items {
+    border: 0;
+    margin: 0;
+    padding: 0;
+}
+
+.items legend {
+    color: var(--text);
+    font-size: 1rem;
+    margin-bottom: .5rem;
+}
+
+.optional {
+    color: var(--faint);
+    font-size: .8rem;
+}
+
+/* Name takes the slack; the price is narrow and right-aligned; the remove
+   button is a 44px square. */
+.item {
+    align-items: center;
+    display: grid;
+    gap: .4rem;
+    grid-template-columns: minmax(0, 1fr) 6.5rem 2.75rem;
+    margin-bottom: .4rem;
+}
+
+.amount {
+    text-align: right;
+}
+
+.remove {
+    align-items: center;
+    background: none;
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--muted);
+    cursor: pointer;
+    display: inline-flex;
+    height: 2.75rem;
+    justify-content: center;
+    width: 2.75rem;
+}
+
+.remove:hover {
+    border-color: var(--late);
+    color: var(--late);
+}
+
+.add-item {
+    align-items: center;
+    background: none;
+    border: var(--border-width) dashed var(--border);
+    border-radius: var(--radius);
+    color: var(--accent-text);
+    cursor: pointer;
+    display: inline-flex;
+    justify-content: center;
+    min-height: 2.75rem;
+    width: 100%;
+}
+
+.hint {
+    color: var(--muted);
+    font-size: .82rem;
+    margin: .6rem 0 0;
+}
+
+.confirm {
+    color: var(--text);
+    margin-right: auto;
+}
+
+/* Footer buttons at thumb size on a phone. */
+.modal-footer .btn {
+    min-height: 2.75rem;
+}
