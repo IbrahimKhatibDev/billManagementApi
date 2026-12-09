@@ -119,15 +119,6 @@ header {
     min-width: 0;
 }
 
-.tag {
-    border: var(--border-width) dashed var(--border);
-    border-radius: 999px;
-    color: var(--muted);
-    font-size: .72rem;
-    padding: .1rem .55rem;
-    white-space: nowrap;
-}
-
 .amount {
     color: var(--text);
     font-variant-numeric: tabular-nums;

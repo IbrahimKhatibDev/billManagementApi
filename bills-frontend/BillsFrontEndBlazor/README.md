@@ -320,8 +320,9 @@ between Bills and Reports in the sidebar.
 
 Categories are picked with `CategoryPicker`, a native `<select>`, so a phone
 gets its own picker rather than a menu drawn in markup. The Bills page uses the
-same component on each row; a bill ticked as a credit card payment shows a "card
-payment" tag in its place, and paying it records no spending.
+same component on each row, with "Credit card payment" as a last choice: a bill
+marked that way wears a dashed outline on its picker, and paying it records no
+spending. Picking a category again unmarks it.
 
 The page's own buttons, chips, checkboxes and pickers are all at least 44px
 tall.
@@ -556,8 +557,8 @@ pages. Toasts dismiss themselves after four seconds.
 - [x] Spending — a month of purchases with items, a category ranking, pending on
       credit, and search by store or item across every month; paid bills count
       as spending
-- [x] A category on every bill, and a credit card payment tag that keeps it out
-      of the ledger
+- [x] A category on every bill, and a "Credit card payment" choice in its row
+      picker that keeps it out of the ledger
 - [x] Reports — headline figures, the typical bill, size bands, paid rate by
       month, and who you owe
 - [x] CSV export of the selected report range

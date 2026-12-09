@@ -31,3 +31,12 @@
     background: var(--surface);
     color: var(--text);
 }
+
+/* A card payment has no category worth showing — paying it is not spending —
+   so the picker wears the dashed outline the row's old "card payment" tag had.
+   It is still a select: the native arrow stays. */
+.picker.card {
+    border: var(--border-width) dashed var(--border);
+    border-radius: 999px;
+    padding-left: .55rem;
+}

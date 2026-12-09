@@ -691,6 +691,17 @@ namespace BillsFrontEndBlazor.Pages
             }
         }
 
+        /// <summary>A card payment is stored with the category Other, so ticking
+        /// the box must not leave an earlier choice behind the disabled
+        /// select.</summary>
+        private void ResetCategoryForCardPayment()
+        {
+            if (_formBill.IsCardPayment)
+            {
+                _formBill.Category = SpendingCategory.Other;
+            }
+        }
+
         // -- Writes -------------------------------------------------------------
 
         private void OpenCreateModal()
@@ -822,6 +833,7 @@ namespace BillsFrontEndBlazor.Pages
             var dueDate = bill.DueDate;
             var amount = bill.PaymentDue;
             var category = bill.Category;
+            var isCardPayment = bill.IsCardPayment;
 
             edit.Apply(bill);
 
@@ -835,6 +847,7 @@ namespace BillsFrontEndBlazor.Pages
                     bill.DueDate = dueDate;
                     bill.PaymentDue = amount;
                     bill.Category = category;
+                    bill.IsCardPayment = isCardPayment;
 
                     Toasts.ShowError(result.ToMessage("update"));
 

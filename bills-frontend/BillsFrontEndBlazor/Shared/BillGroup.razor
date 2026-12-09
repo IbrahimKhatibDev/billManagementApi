@@ -44,21 +44,22 @@
                                     new BillEdit(bill, b => b.PayeeName = value)))" />
                 </span>
 
-                @* A card payment has no category worth showing: paying it is
-                   not spending, so the tag says why instead. *@
+                @* One picker for both questions. "Credit card payment" is its
+                   last choice: paying a card off is not spending, so such a bill
+                   has no category worth showing, and the picker wears a dashed
+                   outline to say why. Choosing a category again undoes it. *@
                 <span class="category">
-                    @if (bill.IsCardPayment)
-                    {
-                        <span class="tag">card payment</span>
-                    }
-                    else
-                    {
-                        <CategoryPicker Value="@bill.Category"
-                                        Label="@($"category for {bill.PayeeName}")"
-                                        Disabled="@BusyIds.Contains(bill.Id)"
-                                        Changed="@(value => OnFieldEdited.InvokeAsync(
-                                            new BillEdit(bill, b => b.Category = value)))" />
-                    }
+                    <CategoryPicker Value="@bill.Category"
+                                    Label="@($"category for {bill.PayeeName}")"
+                                    Disabled="@BusyIds.Contains(bill.Id)"
+                                    OffersCardPayment="true"
+                                    IsCardPayment="@bill.IsCardPayment"
+                                    Changed="@(choice => OnFieldEdited.InvokeAsync(
+                                        new BillEdit(bill, b =>
+                                        {
+                                            b.Category = choice.Category;
+                                            b.IsCardPayment = choice.IsCardPayment;
+                                        })))" />
                 </span>
 
                 <span class="due">

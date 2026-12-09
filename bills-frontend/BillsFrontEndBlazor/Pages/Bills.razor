@@ -223,7 +223,8 @@
                            already recorded one by one. *@
                         <div class="form-check mb-2">
                             <input class="form-check-input" type="checkbox" id="form-card"
-                                   @bind="_formBill.IsCardPayment" />
+                                   @bind="_formBill.IsCardPayment"
+                                   @bind:after="ResetCategoryForCardPayment" />
                             <label class="form-check-label" for="form-card">
                                 Credit card payment
                                 <span class="text-body-secondary small">— its charges count, this doesn't</span>

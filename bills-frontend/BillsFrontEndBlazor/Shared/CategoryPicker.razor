@@ -1,22 +1,37 @@
+@using BillsFrontEndBlazor.Models
+
 @* A category you change where it sits. A native <select> rather than an
    InlineEdit kind: on a phone it opens the system picker in one tap, where a
    read-then-edit cell would take two and then fight the picker for focus.
 
    One-way value plus @onchange, like the Bills row's checkbox: the page owns
-   the write and puts the old value back if the server refuses it. *@
-<select class="picker"
+   the write and puts the old value back if the server refuses it.
+
+   A bill row also offers "Credit card payment" as a last choice, because it is
+   the answer to the same question — what kind of money is this — and one
+   control keeps the row from growing a second one. It reports both facts
+   together (see CategoryChoice); picking any category again undoes it. *@
+<select class="picker @(IsCardPayment ? "card" : null)"
         aria-label="@Label"
         title="@Label"
         disabled="@Disabled"
-        value="@Value"
+        value="@SelectedValue"
         @onchange="OnChangeAsync">
     @foreach (var category in SpendingCategories.All)
     {
         <option value="@category">@category.DisplayName()</option>
     }
+    @if (OffersCardPayment)
+    {
+        <option value="@CardValue">Credit card payment</option>
+    }
 </select>
 
 @code {
+    /// <summary>Cannot parse as a SpendingCategory, so it never collides with
+    /// one.</summary>
+    private const string CardValue = "card";
+
     [Parameter, EditorRequired]
     public SpendingCategory Value { get; set; }
 
@@ -27,11 +42,42 @@
     [Parameter]
     public bool Disabled { get; set; }
 
+    /// <summary>Adds "Credit card payment" after the categories.</summary>
     [Parameter]
-    public EventCallback<SpendingCategory> Changed { get; set; }
+    public bool OffersCardPayment { get; set; }
 
-    private Task OnChangeAsync(ChangeEventArgs e) =>
-        SpendingCategories.TryParse(e.Value?.ToString(), out var category) && category != Value
-            ? Changed.InvokeAsync(category)
-            : Task.CompletedTask;
+    /// <summary>The current state is "Credit card payment"; <see cref="Value"/>
+    /// is then only what the row would show if it were not.</summary>
+    [Parameter]
+    public bool IsCardPayment { get; set; }
+
+    [Parameter]
+    public EventCallback<CategoryChoice> Changed { get; set; }
+
+    private string SelectedValue => IsCardPayment && OffersCardPayment ? CardValue : Value.ToString();
+
+    private Task OnChangeAsync(ChangeEventArgs e)
+    {
+        var raw = e.Value?.ToString();
+
+        CategoryChoice choice;
+
+        if (OffersCardPayment && raw == CardValue)
+        {
+            choice = new CategoryChoice(SpendingCategory.Other, true);
+        }
+        else if (SpendingCategories.TryParse(raw, out var category))
+        {
+            choice = new CategoryChoice(category, false);
+        }
+        else
+        {
+            return Task.CompletedTask;
+        }
+
+        // Nothing to say when the choice is what the row already is.
+        var current = new CategoryChoice(Value, IsCardPayment);
+
+        return choice == current ? Task.CompletedTask : Changed.InvokeAsync(choice);
+    }
 }
