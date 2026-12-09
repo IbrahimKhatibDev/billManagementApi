@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using BillsFrontEndBlazor.Models;
 using BillsMinimalApi.Contracts;
 
@@ -62,6 +63,9 @@ namespace BillsFrontEndBlazor.Services
                 "Those photos are too large to send.",
             HttpStatusCode.Unauthorized =>
                 "Your session has expired. Reload the page to sign in again.",
+            _ when Reading is null && Status is { } code
+                   && code >= HttpStatusCode.OK && code < HttpStatusCode.MultipleChoices =>
+                "The server's answer couldn't be read — try again.",
             _ => "Could not read the receipt. Is the API running?",
         };
     }
@@ -179,8 +183,22 @@ namespace BillsFrontEndBlazor.Services
                     return new ExpenseWriteResult(false, response.StatusCode);
                 }
 
-                var created = await response.Content.ReadFromJsonAsync<Expense>(ct);
-                return new ExpenseWriteResult(true, response.StatusCode, created?.Id);
+                Expense? created;
+
+                try
+                {
+                    created = await response.Content.ReadFromJsonAsync<Expense>(ct);
+                }
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    // The save went through, so the answer is only a bonus: a body
+                    // that will not parse must not read as a failed save, or the
+                    // user would save the expense again. The id is simply unknown.
+                    return new ExpenseWriteResult(true, response.StatusCode, null);
+                }
+
+                return new ExpenseWriteResult(true, response.StatusCode,
+                    created is { Id: > 0 } ? created.Id : null);
             }
             catch (HttpRequestException)
             {
@@ -225,7 +243,20 @@ namespace BillsFrontEndBlazor.Services
                     return new ReceiptReadResult(null, response.StatusCode);
                 }
 
-                var reading = await response.Content.ReadFromJsonAsync<ReceiptReading>(ct);
+                ReceiptReading? reading;
+
+                try
+                {
+                    reading = await response.Content.ReadFromJsonAsync<ReceiptReading>(ct);
+                }
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    // A success whose body will not parse (an HTML page from a proxy,
+                    // say). Returned as an unreadable answer, not thrown, so the
+                    // circuit survives and the page can say so.
+                    return new ReceiptReadResult(null, response.StatusCode);
+                }
+
                 return new ReceiptReadResult(reading, response.StatusCode);
             }
             catch (HttpRequestException)
