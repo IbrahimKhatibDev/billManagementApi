@@ -1,0 +1,124 @@
+/* Phone first, like ExpenseForm: on a phone the dialog is the whole screen, so
+   the base rules are that layout and the container query below is the wider
+   one. The body is the container, because it is what the thumbnails share. */
+.modal-body {
+    container-type: inline-size;
+}
+
+/* Two across on a phone, so each thumbnail is big enough to tell a blurred
+   photo from a sharp one. */
+.photos {
+    display: grid;
+    gap: .6rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    list-style: none;
+    margin: 0 0 .75rem;
+    padding: 0;
+}
+
+.photos li {
+    aspect-ratio: 3 / 4;
+    background: var(--sunken);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    position: relative;
+}
+
+.photos img {
+    display: block;
+    height: 100%;
+    object-fit: cover;
+    width: 100%;
+}
+
+.pending {
+    align-items: center;
+    color: var(--muted);
+    display: flex;
+    justify-content: center;
+}
+
+/* A 44px square in the corner of the photo. The surface behind the glyph keeps
+   it readable over any picture. */
+.drop {
+    align-items: center;
+    background: var(--surface);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text);
+    cursor: pointer;
+    display: inline-flex;
+    height: 2.75rem;
+    justify-content: center;
+    position: absolute;
+    right: .3rem;
+    top: .3rem;
+    width: 2.75rem;
+}
+
+.drop:hover:not(:disabled) {
+    border-color: var(--late);
+    color: var(--late);
+}
+
+.drop:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+/* A label around a hidden file input, drawn like ExpenseForm's Add item. */
+.another {
+    align-items: center;
+    border: var(--border-width) dashed var(--border);
+    border-radius: var(--radius);
+    color: var(--accent-text);
+    cursor: pointer;
+    display: flex;
+    justify-content: center;
+    min-height: 2.75rem;
+    width: 100%;
+}
+
+.another:focus-within {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.another.is-disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+.hint,
+.status {
+    color: var(--muted);
+    font-size: .82rem;
+    margin: .75rem 0 0;
+}
+
+.status {
+    align-items: center;
+    color: var(--text);
+    display: flex;
+    font-size: 1rem;
+}
+
+/* Footer buttons and the close button at thumb size, as in ExpenseForm. */
+.modal-footer .btn {
+    min-height: 2.75rem;
+}
+
+.modal-header .btn-close {
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+}
+
+/* The centred dialog: all four photos in one row. */
+@container (min-width: 26rem) {
+    .photos {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
