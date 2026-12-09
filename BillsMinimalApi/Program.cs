@@ -279,6 +279,7 @@ app.UseAuthorization();
 app.MapHealthEndpoints();
 app.MapAuthEndpoints();
 app.MapBillEndpoints();
+app.MapExpenseEndpoints();
 
 app.Run();
 

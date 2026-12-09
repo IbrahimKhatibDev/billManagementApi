@@ -295,6 +295,31 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         return (await response.Content.ReadFromJsonAsync<BillDto>())!;
     }
 
+    /// <summary>Arranges one expense through the API, so it takes the same
+    /// mapping and stamping path the tests assert against.</summary>
+    public async Task<ExpenseDto> CreateExpenseAsync(
+        string merchant = "Corner Grocery",
+        decimal total = 25.00m,
+        DateTime? date = null,
+        SpendingCategory category = SpendingCategory.Groceries,
+        bool paid = true,
+        List<ExpenseItemDto>? items = null,
+        HttpClient? client = null)
+    {
+        var response = await (client ?? Client).PostAsJsonAsync(Routes.Expenses, new ExpenseDto
+        {
+            Merchant = merchant,
+            Date = date ?? new DateTime(2026, 11, 3, 0, 0, 0, DateTimeKind.Utc),
+            Total = total,
+            Category = category,
+            Paid = paid,
+            Items = items ?? new List<ExpenseItemDto>(),
+        });
+
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<ExpenseDto>())!;
+    }
+
     /// <summary>
     /// Fetches one page of the list endpoint. The query string is written out
     /// literally rather than built from <see cref="BillQuery"/>, so a test
@@ -321,6 +346,12 @@ public static class Routes
     public const string Summary = Bills + "/summary";
 
     public const string Parse = Bills + "/parse";
+
+    public const string Expenses = "/restapi/expenses";
+
+    public const string ExpenseSummary = Expenses + "/summary";
+
+    public const string ExpensesPaid = Expenses + "/paid";
 }
 
 /// <summary>
