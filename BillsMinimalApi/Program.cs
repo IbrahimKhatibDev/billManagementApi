@@ -280,6 +280,7 @@ app.MapHealthEndpoints();
 app.MapAuthEndpoints();
 app.MapBillEndpoints();
 app.MapExpenseEndpoints();
+app.MapReceiptPhotoEndpoints();
 
 app.Run();
 

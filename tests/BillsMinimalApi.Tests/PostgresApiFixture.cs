@@ -393,6 +393,49 @@ public static class Routes
     public const string ExpenseSummary = Expenses + "/summary";
 
     public const string ExpensesPaid = Expenses + "/paid";
+
+    public const string ReceiptPhotos = "/restapi/receipt-photos";
+
+    public static string ExpensePhotos(long expenseId) => $"{Expenses}/{expenseId}/photos";
+}
+
+/// <summary>
+/// Photos for the upload routes. Nothing decodes them — the API checks the
+/// declared type and the size, and the model is faked — so a few recognisable
+/// bytes stand in for an image.
+/// </summary>
+public static class TestPhotos
+{
+    public const string Jpeg = "image/jpeg";
+
+    /// <summary><paramref name="length"/> bytes, every one of them
+    /// <paramref name="fill"/> — so two photos can be told apart when they are
+    /// read back.</summary>
+    public static byte[] Bytes(byte fill = 7, int length = 16) =>
+        Enumerable.Repeat(fill, length).ToArray();
+
+    /// <summary>A multipart body with each photo under the field the API
+    /// reads, <c>photos</c>, unless another field is named.</summary>
+    public static MultipartFormDataContent Form(
+        IEnumerable<(string ContentType, byte[] Bytes)> photos,
+        string field = "photos")
+    {
+        var form = new MultipartFormDataContent();
+        var number = 0;
+
+        foreach (var (contentType, bytes) in photos)
+        {
+            var part = new ByteArrayContent(bytes);
+            part.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            form.Add(part, field, $"receipt-{++number}");
+        }
+
+        return form;
+    }
+
+    /// <summary><paramref name="count"/> small JPEGs, filled 1, 2, 3…</summary>
+    public static MultipartFormDataContent Jpegs(int count) =>
+        Form(Enumerable.Range(1, count).Select(n => (Jpeg, Bytes((byte)n))));
 }
 
 /// <summary>
