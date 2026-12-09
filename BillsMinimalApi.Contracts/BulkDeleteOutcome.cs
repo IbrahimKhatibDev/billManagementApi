@@ -24,14 +24,17 @@ public readonly record struct BulkDeleteOutcome(int Succeeded, int Failed)
     /// Why the batch was not clean — a whole sentence, appended after the
     /// headline. Null or empty appends nothing.
     /// </param>
-    public string Describe(string? reason = null)
+    /// <param name="one">What one deleted row is called. The sentence is the
+    /// same for bills and expenses; only the noun differs.</param>
+    /// <param name="many">The plural of <paramref name="one"/>.</param>
+    public string Describe(string? reason = null, string one = "bill", string many = "bills")
     {
         var headline = (Succeeded, Failed) switch
         {
             (0, 0) => "Nothing to delete",
-            (_, 0) => $"Deleted {Succeeded} {(Succeeded == 1 ? "bill" : "bills")}",
-            (0, 1) => "Could not delete that bill",
-            (0, _) => $"Could not delete any of those {Failed} bills",
+            (_, 0) => $"Deleted {Succeeded} {(Succeeded == 1 ? one : many)}",
+            (0, 1) => $"Could not delete that {one}",
+            (0, _) => $"Could not delete any of those {Failed} {many}",
 
             // Both numbers, always — and more pointedly here than for a paid
             // batch. The deletes that landed are gone for good, so a message

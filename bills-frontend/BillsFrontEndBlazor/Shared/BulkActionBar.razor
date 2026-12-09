@@ -3,7 +3,7 @@
    list is short. *@
 <div class="bar" role="status">
 
-    <span class="label">@Count @(Count == 1 ? "bill" : "bills") selected</span>
+    <span class="label">@Count @(Count == 1 ? Noun : NounPlural) selected</span>
 
     <span class="total">@Total.ToString("C")</span>
 
@@ -16,7 +16,7 @@
         <button type="button"
                 class="pay"
                 disabled="@(Busy || PayableCount == 0)"
-                title="@(PayableCount == 0 ? "Every selected bill is already paid" : null)"
+                title="@(PayableCount == 0 ? $"Every selected {Noun} is already paid" : null)"
                 @onclick="OnMarkPaid">
             @if (Busy)
             {
@@ -80,4 +80,13 @@
 
     [Parameter]
     public EventCallback OnClear { get; set; }
+
+    /// <summary>What one selected row is called. The bar is shared by the Bills
+    /// and Spending pages, and "3 bills selected" over a list of purchases
+    /// would be wrong.</summary>
+    [Parameter]
+    public string Noun { get; set; } = "bill";
+
+    [Parameter]
+    public string NounPlural { get; set; } = "bills";
 }

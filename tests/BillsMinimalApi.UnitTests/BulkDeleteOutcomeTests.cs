@@ -84,4 +84,15 @@ public sealed class BulkDeleteOutcomeTests
     {
         Assert.Equal(5, new BulkDeleteOutcome(3, 2).Total);
     }
+
+    [Fact]
+    public void Expenses_are_named_as_expenses()
+    {
+        Assert.Equal("Deleted 1 expense", new BulkDeleteOutcome(1, 0).Describe(null, "expense", "expenses"));
+        Assert.Equal("Deleted 3 expenses", new BulkDeleteOutcome(3, 0).Describe(null, "expense", "expenses"));
+        Assert.Equal("Could not delete that expense", new BulkDeleteOutcome(0, 1).Describe(null, "expense", "expenses"));
+        Assert.Equal(
+            "Could not delete any of those 2 expenses",
+            new BulkDeleteOutcome(0, 2).Describe(null, "expense", "expenses"));
+    }
 }
