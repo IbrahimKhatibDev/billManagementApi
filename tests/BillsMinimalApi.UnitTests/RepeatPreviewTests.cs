@@ -85,6 +85,19 @@ public sealed class RepeatPreviewTests
     }
 
     [Fact]
+    public void A_bill_whose_next_date_cannot_exist_gets_the_refusal_and_does_not_throw()
+    {
+        Assert.Equal(BillMessages.TooFarAhead, RepeatPreview.Starting(Monthly, D(9999, 12, 10), D(2026, 12, 10), paysItself: false));
+        Assert.Equal(BillMessages.TooFarAhead, RepeatPreview.Starting(Monthly, D(9999, 12, 10), D(2026, 12, 10), paysItself: true));
+    }
+
+    [Fact]
+    public void A_bill_in_the_last_month_that_can_be_followed_gets_a_normal_line() =>
+        Assert.Equal(
+            "Next bill: 10 Dec 9999",
+            RepeatPreview.Starting(Monthly, D(9999, 11, 10), D(2026, 12, 10), paysItself: false));
+
+    [Fact]
     public void An_existing_series_names_its_next_new_bill() =>
         Assert.Equal("Next new bill: 1 Feb 2027", RepeatPreview.Existing(D(2027, 2, 1)));
 }

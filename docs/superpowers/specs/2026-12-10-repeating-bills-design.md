@@ -174,7 +174,9 @@ Adding the bill posts it with its schedule. Pays itself is off; you switch it on
 - On a repeating bill it is lit with the accent colour. Its label and title read "Repeats every
   month — Rent". On any other bill they read "Make Rent repeat".
 - An unpaid bill in a series that pays itself, not yet overdue, adds " · pays itself" to its
-  relative date: "in 3 days · pays itself", "today · pays itself".
+  relative date: "in 3 days · pays itself", "today · pays itself". (Superseded: "pays itself" now
+  shows only on a bill still ahead, so a bill due today reads just "due today". See "Decisions made
+  while building", "The wording on rows".)
 - Repeating bills sit in the usual sections (Late, Later and Paid) and filters, with nothing else
   different.
 - Choosing "Credit card payment" in a row's category picker also clears Charged to a card, in the

@@ -31,6 +31,13 @@ public static class RepeatPreview
             return BillMessages.TooOld;
         }
 
+        // There is no date after one in the last days of year 9999. The sheet
+        // builds this line while it renders, so it must answer rather than throw.
+        if (!schedule.CanFollow(dueDate))
+        {
+            return BillMessages.TooFarAhead;
+        }
+
         var dates = schedule.DatesToCreate(dueDate, dueDate.Day, today);
 
         var adds = dates.Count switch

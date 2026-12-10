@@ -157,11 +157,38 @@ public sealed class RepeatScheduleTests
         RepeatUnit unit, int every, int year, int month, int day, bool expected) =>
         Assert.Equal(expected, new RepeatSchedule(unit, every).CanFollow(D(year, month, day)));
 
-    [Fact]
-    public void CanFollow_agrees_with_After_at_the_end_of_time()
+    [Theory]
+    [InlineData(RepeatUnit.Week, 1, 9999, 12, 23)]
+    [InlineData(RepeatUnit.Week, 1, 9999, 12, 24)]
+    [InlineData(RepeatUnit.Week, 1, 9999, 12, 25)]
+    [InlineData(RepeatUnit.Week, 1, 9999, 12, 31)]
+    [InlineData(RepeatUnit.Week, 4, 9999, 12, 3)]
+    [InlineData(RepeatUnit.Week, 4, 9999, 12, 4)]
+    [InlineData(RepeatUnit.Week, 4, 9999, 12, 5)]
+    [InlineData(RepeatUnit.Month, 1, 9999, 11, 30)]
+    [InlineData(RepeatUnit.Month, 1, 9999, 12, 1)]
+    [InlineData(RepeatUnit.Month, 1, 9999, 12, 31)]
+    [InlineData(RepeatUnit.Month, 12, 9998, 12, 31)]
+    [InlineData(RepeatUnit.Month, 12, 9999, 1, 1)]
+    [InlineData(RepeatUnit.Month, 12, 9999, 12, 31)]
+    [InlineData(RepeatUnit.Month, 3, 9999, 9, 30)]
+    [InlineData(RepeatUnit.Month, 3, 9999, 10, 1)]
+    public void CanFollow_is_true_exactly_when_After_does_not_throw(
+        RepeatUnit unit, int every, int year, int month, int day)
     {
-        // The last date that can still be followed gives the last day there is.
-        Assert.Equal(D(9999, 12, 31), new RepeatSchedule(RepeatUnit.Week, 1).After(D(9999, 12, 24), 24));
-        Assert.Equal(D(9999, 12, 31), Monthly.After(D(9999, 11, 10), 31));
+        var schedule = new RepeatSchedule(unit, every);
+        var due = D(year, month, day);
+
+        var afterWorks = true;
+        try
+        {
+            schedule.After(due, day);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            afterWorks = false;
+        }
+
+        Assert.Equal(afterWorks, schedule.CanFollow(due));
     }
 }
