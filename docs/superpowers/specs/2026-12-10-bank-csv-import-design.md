@@ -428,8 +428,6 @@ Where the build and the spec differ, the build wins. Each difference:
 - **What a bank row points at.** A row that paid a bill points at the bill only, not at the bill's
   expense. The bill's spending follows the bill, as it always has.
 - **The file name.** It is never sent: the web app names every file `statement.csv`.
-- **Read again keeps your edits.** After a refusal, reading the file again keeps the store names and
-  categories you set on rows that come back.
 - **Rule 4 is wider.** An expense is not a match when a bank row paid the bill that made it, as well as when a bank row added or joined it. Without this, the spending a paid bill made was offered to the next same-amount row as "joined to {Payee}". The owner chose this after the final review. The row still points at the bill only.
 - **A bill paid by an import takes the bank row's date.** Its spending is dated the day of the row that paid it, not the day of the import. The owner chose this after the final review, so a file imported after month end puts the spending in the right month.
 - **What Read again keeps.** After a refusal, Read again keeps the store names and categories you set on rows that come back. Ticks and moves between groups are read afresh. The spec's "everything as you set it" says more than the build does.

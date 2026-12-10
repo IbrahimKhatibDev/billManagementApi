@@ -330,7 +330,7 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-1176 tests in two projects, split by what they need to run:
+1196 tests in two projects, split by what they need to run:
 
 **408 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,

@@ -1157,7 +1157,7 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-1176 tests across two projects, split by what they need to run:
+1196 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
