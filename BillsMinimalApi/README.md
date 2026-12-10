@@ -978,7 +978,8 @@ find nothing to do, and one query is all they cost. When there is work, it runs 
 one transaction, behind `pg_advisory_xact_lock` keyed on the user, so the
 dashboard's several simultaneous reads make each bill once: the first does the
 work and the rest wait, then find nothing left. For each series whose last date
-has come, it makes a bill for every date up to today and for the first date after
+has come, or that pays itself and whose `autoPaidThrough` is before today, it
+makes a bill for every date up to today and for the first date after
 it, copying the latest bill's payee, amount, category and card flags — so a rent
 increase is one edit to the latest bill. A bill you moved onto a date already
 stands for it, and a unique index on the series and the due date refuses two. A
@@ -1006,6 +1007,12 @@ bill on answers **409** with the date message below.
 one from a bill due before `today.AddYears(-1)`, or moving its latest bill there,
 answers **400**; otherwise a typo of a year could make hundreds of bills.
 
+**Too far ahead.** A series whose next date would fall after 31 December 9999
+cannot be stored: `POST` with `repeat`, `PUT /{id}/repeat` and a `PUT` that moves
+a series' latest bill answer **400** with the `TooFarAhead` message, before
+anything is saved. `nextDueDate` is worked out from the series' last date under
+its schedule, so a change to a running series is checked against the new one.
+
 **Invalid schedules** are refused in code as well as by validation:
 `RepeatSchedule.DatesToCreate` throws `InvalidOperationException` for one, since
 an `every` of 0 or less would never move the date forward.
@@ -1019,12 +1026,11 @@ so the web app can tell a date clash from a stale version, which are both **409*
 | `InvalidSchedule` | 400 | Choose how often it repeats: every 1 to 4 weeks, or every 1 to 12 months. |
 | `TooOld` | 400 | A repeating bill can't go back more than a year. |
 | `BothCardFlags` | 400 | A credit card payment can't also be charged to a card. |
+| `TooFarAhead` | 400 | A repeating bill can't be due that far ahead. |
 | `DateTaken` | 409 | This series already has a bill on that date. |
 
 "Today" is the UTC date, as everywhere else here, until the Hosting project sets
-a time zone. One known limit, left open: a bill due in December of year 9999
-that repeats monthly answers **500**, because the `nextDueDate` it reports would
-fall in year 10000.
+a time zone.
 
 #### Migrations
 
@@ -1068,12 +1074,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-862 tests across two projects, split by what they need to run:
+885 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 526 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 336 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 545 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 340 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1100,7 +1106,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-336 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+340 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their

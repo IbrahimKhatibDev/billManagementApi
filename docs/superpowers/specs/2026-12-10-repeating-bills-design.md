@@ -495,7 +495,22 @@ sections above where they differ.
 - **The Repeats chip** (owner's decision during the live check). In the add box it wears the same
   outlined pill as the payee, amount and date chips. It still drops to its own line at 390px, because
   a native select is as wide as its longest option.
-- **Known, left open.** A bill due in December of year 9999 that repeats monthly answers 500, because
-  the `nextDueDate` it reports would fall in year 10000. Catch-up near `DateTime.MaxValue` fails the
-  same way, and is caught and logged. The integration test that needs a far-future bill uses
-  November 9999. An upper bound on dates belongs with the amount caps in the Hosting project.
+- **A schedule whose next date cannot exist is refused** (decided in the final review). A series
+  reaching past 31 December 9999 made `ToRepeat` throw after the row was saved, which broke every
+  later read of the bills. POST with `repeat`, `PUT /{id}/repeat` and a PUT that moves a series'
+  latest bill now answer 400 `TooFarAhead` before saving, using `RepeatSchedule.CanFollow`, and
+  `ToRepeat` never throws: it reports 31 December 9999 for a row written some other way. Catch-up
+  itself still fails on such a series, caught and logged, only when the clock reaches December 9999;
+  the integration test that needs a far-future bill uses November 9999. An upper bound on other
+  dates belongs with the amount caps in the Hosting project.
+- **The card flag is rolled back when its save fails** (final review). `SaveRepeatAsync` restores
+  `ChargedToCard` on the list's bill when the PUT is refused, as the inline edits do.
+- **Left for later (final review).**
+  1. A PUT that moves a series' latest bill can overwrite a catch-up's `LastDueDate` committed in the
+     same moment, as Stop can, because catch-up does not bump the series' version; taking the
+     advisory lock in the series-touching writes would close both.
+  2. Bills of a stopped series keep their `SeriesId`, so moving one onto another's date answers 409
+     `DateTaken` though the app shows it as not repeating.
+  3. The latest-bill check compares `DateTime`s exactly, so a client that sends a due date with a time
+     of day makes a bill never recognised as latest (the web app always sends midnight).
+  4. Catch-up loads a series' whole history each time it has work.

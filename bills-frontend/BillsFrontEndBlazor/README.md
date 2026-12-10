@@ -291,7 +291,7 @@ row is excluded from the bulk call, so the two paths cannot race on the same row
 <img src="../../docs/screenshots/repeat-sheet-phone.png" width="300" alt="The repeat sheet on a phone: Repeats every month, Pays itself ticked, and the date of the next bill">
 
 - **A Repeats chip in the add box.** `Rent 1850 1st monthly` shows
-  **Repeats: Every month** beside the payee, amount and date, and the chip is a
+  an **Every month** chip (titled Repeats) beside the payee, amount and date, and the chip is a
   select, so a misread frequency is one tap to correct. It wears the same
   outlined pill as the other three, and drops to its own line at 390px, because
   a native select is as wide as its longest option
