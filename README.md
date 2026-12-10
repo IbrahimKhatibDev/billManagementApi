@@ -307,7 +307,7 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-885 tests in two projects, split by what they need to run:
+891 tests in two projects, split by what they need to run:
 
 **340 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
@@ -320,7 +320,7 @@ without a token, and one user getting **404** rather than 403 on another user's
 bill for GET, PUT and DELETE alike. 403 would confirm the bill exists, which is a
 thing user B should not be able to learn.
 
-**545 unit tests** over the arithmetic underneath it: the report date presets,
+**551 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category

@@ -154,7 +154,7 @@
     private string? PreviewText => (Bill.Repeat, _schedule, Bill.DueDate) switch
     {
         ({ } repeat, _, _) => RepeatPreview.Existing(repeat.NextDueDate),
-        (null, { } schedule, { } due) => RepeatPreview.Starting(schedule, due, Today),
+        (null, { } schedule, { } due) => RepeatPreview.Starting(schedule, due, Today, _paysItself),
         _ => null,
     };
 

@@ -467,9 +467,17 @@ sections above where they differ.
 - **The catch-up log carries no series id.** The failure is caught around the whole catch-up, and the
   message is fixed: it logs that text with the exception. No payee or amount is logged, which is the
   spec's actual rule.
-- **The wording on rows.** The " · pays itself" suffix joins the row's existing relative text, so it
-  reads "due today · pays itself" and "in 3 days · pays itself", and "pays itself" alone more than a
-  week out.
+- **The wording on rows** (changed by the owner in the final review). The " · pays itself" suffix
+  joins the row's existing relative text, so it reads "in 3 days · pays itself", and "pays itself"
+  alone more than a week out, but only on a bill still ahead (`days > 0`). A bill that pays itself
+  is paid the moment it is read on or after its date, so an unpaid one due today is one you un-paid,
+  and it will not pay itself again: it reads just "due today".
+- **The preview says when added bills arrive paid** (owner's decision, final review).
+  `RepeatPreview.Starting` takes a required `paysItself`. When it is true and some added dates are on
+  or before today, a second sentence follows: "The one already due is marked paid." or "The N already
+  due are marked paid." — after the long form too. The sheet passes its Pays itself state, so ticking
+  it changes the line at once. No such sentence for "Next bill: …", the refusals, or when Pays itself
+  is off.
 - **The preview for a series that already exists** shows the server's `nextDueDate`, which is the
   schedule as saved. A change made in the sheet shows after Save.
 - **The type's name.** The spec's `BillRepeatDto` is `BillRepeat` in Contracts, so the web app reads

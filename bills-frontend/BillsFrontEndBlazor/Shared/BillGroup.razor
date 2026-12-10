@@ -275,8 +275,10 @@
 
     /// <summary>How far off the due date is, in plain words. Only for unpaid
     /// bills — once something is paid, how late it was is history. An unpaid
-    /// bill that pays itself, not yet late, says so: it will move to Paid by
-    /// itself on its date.</summary>
+    /// bill that pays itself and is still ahead says so: it will move to Paid by
+    /// itself on its date. One due today does not, because a bill that pays
+    /// itself is paid the moment it is read on or after its date — so an unpaid
+    /// one due today is one you un-paid, and it will not pay itself again.</summary>
     private static string? DueRelativeText(Bill bill, DateTime today)
     {
         if (bill.Paid || bill.DueDate is not { } due)
@@ -296,7 +298,7 @@
             _ => null,
         };
 
-        if (days >= 0 && bill.Repeat is { PaysItself: true })
+        if (days > 0 && bill.Repeat is { PaysItself: true })
         {
             return when is null ? "pays itself" : $"{when} · pays itself";
         }

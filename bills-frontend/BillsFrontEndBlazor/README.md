@@ -302,9 +302,13 @@ row is excluded from the bulk call, so the two paths cannot race on the same row
   disagree about a date. For a bill that already repeats the preview shows the
   server's `nextDueDate`, which is the schedule as saved, so a change made in the
   sheet shows after Save. *Stop repeating* asks first and removes the unpaid bills
-  due after today; paid and late ones stay
-- **" · pays itself" on rows** that will be paid by themselves: "due today · pays
-  itself", "in 3 days · pays itself", and "pays itself" alone more than a week out
+  due after today; paid and late ones stay. With Pays itself ticked, the preview
+  adds "The one already due is marked paid." or "The 2 already due are marked
+  paid." when some of the new bills are due today or earlier
+- **" · pays itself" on rows** that will be paid by themselves and are still ahead:
+  "in 3 days · pays itself", and "pays itself" alone more than a week out. A bill
+  due today reads just "due today": a series that pays itself is paid the moment
+  it is read on or after its date, so one still unpaid is one you un-paid
 - **Three new fields in the New bill form:** Repeats, Pays itself and Charged to a
   card, so a bill can start a series, or be charged to a card, as it is created
 

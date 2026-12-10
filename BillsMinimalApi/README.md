@@ -1074,11 +1074,11 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-885 tests across two projects, split by what they need to run:
+891 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 545 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.UnitTests/` | 551 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
 | `../tests/BillsMinimalApi.Tests/` | 340 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second

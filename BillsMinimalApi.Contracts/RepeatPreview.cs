@@ -13,9 +13,13 @@ public static class RepeatPreview
 
     private const int MaxListed = 4;
 
-    /// <summary>What making a bill due <paramref name="dueDate"/> repeat on
-    /// <paramref name="schedule"/> adds.</summary>
-    public static string Starting(RepeatSchedule schedule, DateTime dueDate, DateTime today)
+    /// <summary>
+    /// What making a bill due <paramref name="dueDate"/> repeat on
+    /// <paramref name="schedule"/> adds. When the series <paramref name="paysItself"/>,
+    /// the bills added for a date that has already come are made paid, so the
+    /// line says how many.
+    /// </summary>
+    public static string Starting(RepeatSchedule schedule, DateTime dueDate, DateTime today, bool paysItself)
     {
         if (!schedule.IsValid())
         {
@@ -29,7 +33,7 @@ public static class RepeatPreview
 
         var dates = schedule.DatesToCreate(dueDate, dueDate.Day, today);
 
-        return dates.Count switch
+        var adds = dates.Count switch
         {
             // Still ahead: nothing is made until it falls due, so name the one after it.
             0 => $"Next bill: {Format(schedule.After(dueDate, dueDate.Day))}",
@@ -40,6 +44,17 @@ public static class RepeatPreview
             _ => string.Create(
                 CultureInfo.InvariantCulture,
                 $"Adds {dates.Count} bills, {Format(dates[0])} to {Format(dates[^1])}"),
+        };
+
+        // Catch-up pays a bill on or after its due date, so a date that has
+        // already come is made paid rather than left for you to tick off.
+        var due = paysItself ? dates.Count(date => date <= today.Date) : 0;
+
+        return due switch
+        {
+            0 => adds,
+            1 => $"{adds}. The one already due is marked paid.",
+            _ => string.Create(CultureInfo.InvariantCulture, $"{adds}. The {due} already due are marked paid."),
         };
     }
 
