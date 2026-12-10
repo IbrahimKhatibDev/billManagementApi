@@ -75,6 +75,18 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     public FakeReceiptReader ReceiptReader { get; } = new();
 
     /// <summary>
+    /// The clock the API reads "today" from for repeating bills. Set it to put
+    /// the app on a given day; <see cref="ResetAsync"/> returns it to real time.
+    /// </summary>
+    public TestClock Clock { get; } = new();
+
+    /// <summary>
+    /// Warnings and errors the API logged, for tests that must see a failure
+    /// the response hides. Cleared by <see cref="ResetAsync"/>.
+    /// </summary>
+    public CapturedLogs Logs { get; } = new();
+
+    /// <summary>
     /// A host whose receipt reader is <paramref name="reader"/>. Every host the
     /// suite builds that can reach the read route goes through this, so no
     /// test calls a model even on a machine with ANTHROPIC_API_KEY set.
@@ -118,7 +130,16 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("RateLimiting__Ready__PermitLimit", "1000000");
         Environment.SetEnvironmentVariable("RateLimiting__ReceiptReads__PermitLimit", "1000000");
 
-        _factory = WithReceiptReader(new WebApplicationFactory<Program>(), ReceiptReader);
+        _factory = WithReceiptReader(new WebApplicationFactory<Program>(), ReceiptReader)
+            .WithWebHostBuilder(builder =>
+            {
+                builder.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<TimeProvider>();
+                    services.AddSingleton<TimeProvider>(Clock);
+                    Logs.CaptureFrom(services);
+                });
+            });
 
         // Booting the host runs MigrateAsync() and DbSeeder for real, so the
         // migration and the seeder's UTC handling are exercised on every run
@@ -190,15 +211,17 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     public async Task ResetAsync()
     {
         ReceiptReader.Reset();
+        Clock.Reset();
+        Logs.Clear();
 
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        // All four named rather than left to CASCADE: Expenses points at Bills
+        // All five named rather than left to CASCADE: Expenses points at Bills
         // and ReceiptPhotos at Expenses, so CASCADE would empty them anyway, but
         // a reset that only works because of a foreign key is one refactor away
         // from leaving rows behind.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"Bills\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\" RESTART IDENTITY CASCADE");
+            "TRUNCATE \"Bills\", \"BillSeries\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\" RESTART IDENTITY CASCADE");
     }
 
     /// <summary>
@@ -407,6 +430,75 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         return (await (client ?? Client).GetFromJsonAsync<CappedList<ExpenseDto>>(url))!;
     }
 
+    /// <summary>Arranges one repeating bill through POST, which starts its
+    /// series in the same write.</summary>
+    public async Task<BillDto> CreateRepeatingBillAsync(
+        string payeeName,
+        DateTime dueDate,
+        RepeatUnit unit = RepeatUnit.Month,
+        int every = 1,
+        bool paysItself = false,
+        decimal paymentDue = 100.00m,
+        bool paid = false,
+        bool chargedToCard = false,
+        HttpClient? client = null)
+    {
+        var response = await (client ?? Client).PostAsJsonAsync(Routes.Bills, new BillDto
+        {
+            PayeeName = payeeName,
+            DueDate = dueDate,
+            PaymentDue = paymentDue,
+            Paid = paid,
+            ChargedToCard = chargedToCard,
+            Repeat = new BillRepeat { Unit = unit, Every = every, PaysItself = paysItself },
+        });
+
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<BillDto>())!;
+    }
+
+    /// <summary>The series a bill belongs to, read past the ownership filter
+    /// (there is no request here).</summary>
+    public async Task<BillSeries> ReadSeriesOfAsync(long billId)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var seriesId = await db.Bills
+            .IgnoreQueryFilters()
+            .Where(b => b.Id == billId)
+            .Select(b => b.SeriesId)
+            .SingleAsync();
+
+        return await db.BillSeries
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .SingleAsync(s => s.Id == seriesId);
+    }
+
+    /// <summary>A series' bills, earliest first.</summary>
+    public async Task<List<Bill>> ReadSeriesBillsAsync(long seriesId)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        return await db.Bills
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(b => b.SeriesId == seriesId)
+            .OrderBy(b => b.DueDate)
+            .ToListAsync();
+    }
+
+    /// <summary>Puts an existing bill into a series — for arranging a series'
+    /// history without waiting for catch-up to make it.</summary>
+    public Task AddToSeriesAsync(long billId, long seriesId) =>
+        ExecuteSqlAsync($"UPDATE \"Bills\" SET \"SeriesId\" = {seriesId} WHERE \"Id\" = {billId}");
+
+    public Task SetLastDueDateAsync(long seriesId, DateTime date) =>
+        ExecuteSqlAsync(
+            $"UPDATE \"BillSeries\" SET \"LastDueDate\" = '{date:yyyy-MM-dd}T00:00:00Z' WHERE \"Id\" = {seriesId}");
+
     public async Task<ExpenseSummary> GetExpenseSummaryAsync(string? query = null, HttpClient? client = null)
     {
         var url = string.IsNullOrEmpty(query) ? Routes.ExpenseSummary : $"{Routes.ExpenseSummary}?{query}";
@@ -429,6 +521,8 @@ public static class Routes
     public const string ExpensesPaid = Expenses + "/paid";
 
     public const string ReceiptPhotos = "/restapi/receipt-photos";
+
+    public static string Repeat(long billId) => $"{Bills}/{billId}/repeat";
 
     public static string ExpensePhotos(long expenseId) => $"{Expenses}/{expenseId}/photos";
 

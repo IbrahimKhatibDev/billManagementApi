@@ -3,6 +3,7 @@ using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.Mappers;
 using BillsMinimalApi.Queries;
+using BillsMinimalApi.Repeating;
 using Microsoft.EntityFrameworkCore;
 
 namespace BillsMinimalApi.Endpoints;
@@ -18,8 +19,11 @@ public static class ExpenseEndpoints
 
     public static void MapExpenseEndpoints(this IEndpointRouteBuilder app)
     {
+        // Every GET here first brings the user's repeating bills up to date, so
+        // the spending they record is there before it is listed or summed.
         var group = app.MapGroup(Route)
-                       .WithTags("Expenses");
+                       .WithTags("Expenses")
+                       .AddEndpointFilter<CatchUpFilter>();
 
         // GET A MONTH, OR SEARCH EVERY MONTH
         //

@@ -99,6 +99,9 @@ namespace BillsMinimalApi.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<bool>("ChargedToCard")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime>("CreateTime")
                         .HasColumnType("timestamp with time zone");
 
@@ -124,6 +127,9 @@ namespace BillsMinimalApi.Migrations
                     b.Property<decimal>("PaymentDue")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<long?>("SeriesId")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime?>("UpdateTime")
                         .HasColumnType("timestamp with time zone");
 
@@ -133,9 +139,71 @@ namespace BillsMinimalApi.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("SeriesId", "DueDate")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Bills_SeriesId_DueDate");
+
                     b.HasIndex("OwnerId", "Paid", "DueDate");
 
                     b.ToTable("Bills");
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.BillSeries", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("AnchorDay")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("AutoPaidThrough")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreateTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Every")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("LastDueDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("OwnerId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.Property<bool>("PaysItself")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("Stopped")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Unit")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<DateTime?>("UpdateTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerId", "Stopped");
+
+                    b.ToTable("BillSeries", t =>
+                        {
+                            t.HasCheckConstraint("CK_BillSeries_AnchorDay", "\"AnchorDay\" BETWEEN 1 AND 31");
+
+                            t.HasCheckConstraint("CK_BillSeries_Every", "(\"Unit\" = 'Week' AND \"Every\" BETWEEN 1 AND 4) OR (\"Unit\" = 'Month' AND \"Every\" BETWEEN 1 AND 12)");
+                        });
                 });
 
             modelBuilder.Entity("BillsMinimalApi.Models.Expense", b =>
@@ -370,6 +438,22 @@ namespace BillsMinimalApi.Migrations
                 });
 
             modelBuilder.Entity("BillsMinimalApi.Models.Bill", b =>
+                {
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.BillSeries", "Series")
+                        .WithMany()
+                        .HasForeignKey("SeriesId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Series");
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.BillSeries", b =>
                 {
                     b.HasOne("BillsMinimalApi.Models.AppUser", null)
                         .WithMany()

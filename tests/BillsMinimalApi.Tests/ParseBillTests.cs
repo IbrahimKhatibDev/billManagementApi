@@ -64,4 +64,17 @@ public sealed class ParseBillTests(PostgresApiFixture fixture) : ApiTestBase(fix
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
+
+    [Fact]
+    public async Task The_reading_carries_a_schedule()
+    {
+        var response = await Client.PostAsJsonAsync(
+            Routes.Parse, new ParseBillRequest { Text = "Rent 1850 1st monthly" });
+
+        response.EnsureSuccessStatusCode();
+        var parsed = (await response.Content.ReadFromJsonAsync<ParsedBill>())!;
+
+        Assert.Equal(new RepeatSchedule(RepeatUnit.Month, 1), parsed.Repeat);
+        Assert.Equal(1, parsed.DueDate!.Value.Day);
+    }
 }

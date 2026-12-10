@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using BillsFrontEndBlazor.Models;
 using BillsMinimalApi.Contracts;
 
@@ -9,28 +10,37 @@ namespace BillsFrontEndBlazor.Services
     /// Outcome of a write. A plain bool cannot distinguish "you lost a race,
     /// reload" (409, which the API returns when the concurrency token is stale)
     /// from "bad input" (400) or "it's gone" (404), and the UI needs to say
-    /// something different for each.
+    /// something different for each. <see cref="Message"/> is the API's own
+    /// sentence when it sent one.
     /// </summary>
-    public sealed record BillWriteResult(bool Success, HttpStatusCode? Status)
+    public sealed record BillWriteResult(bool Success, HttpStatusCode? Status, string? Message = null)
     {
         public bool IsConflict => Status == HttpStatusCode.Conflict;
 
         public bool IsNotFound => Status == HttpStatusCode.NotFound;
 
-        public string ToMessage(string action) => Status switch
+        public string ToMessage(string action) => this switch
         {
-            HttpStatusCode.Conflict =>
+            // The API's own words where it has them: the repeat rules and the
+            // card flags each say what to change.
+            { Status: HttpStatusCode.BadRequest, Message: { } message } => message,
+
+            // A date clash is a 409 like a stale version, but reloading won't
+            // fix it, so it keeps its own sentence.
+            { Status: HttpStatusCode.Conflict, Message: BillMessages.DateTaken } => BillMessages.DateTaken,
+
+            { Status: HttpStatusCode.Conflict } =>
                 "This bill was changed by someone else. Reload and try again.",
-            HttpStatusCode.NotFound =>
+            { Status: HttpStatusCode.NotFound } =>
                 "That bill no longer exists. Reload to see the current list.",
-            HttpStatusCode.BadRequest =>
+            { Status: HttpStatusCode.BadRequest } =>
                 $"Could not {action} the bill: the server rejected the details.",
 
             // The sign-in cookie is given the token's own expiry, so these two
             // die together and a 401 means the session ran out mid-page rather
             // than anything being wrong. Reloading is the fix: the cookie is gone
             // too, so the request lands on the login page.
-            HttpStatusCode.Unauthorized =>
+            { Status: HttpStatusCode.Unauthorized } =>
                 "Your session has expired. Reload the page to sign in again.",
 
             _ => $"Could not {action} the bill. Is the API running?",
@@ -352,6 +362,15 @@ namespace BillsFrontEndBlazor.Services
         public Task<BillWriteResult> DeleteBillAsync(long id, CancellationToken ct = default)
             => SendAsync(() => _http.DeleteAsync($"{Route}/{id}", ct), ct);
 
+        /// <summary>Makes a bill repeat, or changes how its series repeats.</summary>
+        public Task<BillWriteResult> SetRepeatAsync(long id, RepeatRequest request, CancellationToken ct = default)
+            => SendAsync(() => _http.PutAsJsonAsync($"{Route}/{id}/repeat", request, ct), ct);
+
+        /// <summary>Stops a bill's series; its unpaid bills due after today go
+        /// with it.</summary>
+        public Task<BillWriteResult> StopRepeatAsync(long id, CancellationToken ct = default)
+            => SendAsync(() => _http.DeleteAsync($"{Route}/{id}/repeat", ct), ct);
+
         /// <summary>
         /// Marks one bill paid given only its id.
         /// <para>
@@ -453,10 +472,12 @@ namespace BillsFrontEndBlazor.Services
                     Version = bill.Version,
 
                     // Every field the PUT writes has to be here. Leaving these
-                    // two out would reset each bill to Other and "not a card
-                    // payment" as a side effect of marking it paid.
+                    // three out would reset each bill to Other, "not a card
+                    // payment" and "not charged to a card" as a side effect of
+                    // marking it paid.
                     Category = bill.Category,
                     IsCardPayment = bill.IsCardPayment,
+                    ChargedToCard = bill.ChargedToCard,
                 };
 
                 var result = await UpdateBillAsync(payload, ct);
@@ -568,7 +589,12 @@ namespace BillsFrontEndBlazor.Services
             try
             {
                 using var response = await send();
-                return new BillWriteResult(response.IsSuccessStatusCode, response.StatusCode);
+
+                // A refusal carries its sentence as a JSON string; read it so the
+                // toast can say what to change.
+                var message = response.IsSuccessStatusCode ? null : await ReadMessageAsync(response, ct);
+
+                return new BillWriteResult(response.IsSuccessStatusCode, response.StatusCode, message);
             }
             catch (HttpRequestException)
             {
@@ -589,6 +615,30 @@ namespace BillsFrontEndBlazor.Services
                 // A caller that cancels its own write is not reporting a failed
                 // one, and gets its OperationCanceledException back.
                 return new BillWriteResult(false, null);
+            }
+        }
+
+        /// <summary>
+        /// The sentence in a refusal whose body is a JSON string — what
+        /// <c>Results.BadRequest("…")</c> sends. A validation problem or an empty
+        /// body has no sentence to show, and gives null.
+        /// </summary>
+        private static async Task<string?> ReadMessageAsync(HttpResponseMessage response, CancellationToken ct)
+        {
+            var body = await response.Content.ReadAsStringAsync(ct);
+
+            if (!body.StartsWith('"'))
+            {
+                return null;
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<string>(body);
+            }
+            catch (JsonException)
+            {
+                return null;
             }
         }
     }

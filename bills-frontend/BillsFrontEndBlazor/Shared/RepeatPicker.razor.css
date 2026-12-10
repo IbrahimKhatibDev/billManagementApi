@@ -1,0 +1,32 @@
+/* The same chip as CategoryPicker's .picker, repeated because scoped CSS
+   cannot be shared between components: reads as text until you reach for
+   it, and shows its border on hover and focus. Only "picker" is styled here;
+   in a form the component wears Bootstrap's form-select instead. */
+.picker {
+    background: none;
+    border: var(--border-width) solid transparent;
+    border-radius: var(--radius);
+    color: var(--muted);
+    cursor: pointer;
+    font: inherit;
+    font-size: .85rem;
+    max-width: 100%;
+    padding: .15rem .3rem;
+}
+
+.picker:hover:not(:disabled),
+.picker:focus-visible {
+    border-color: var(--border);
+    color: var(--text);
+    outline: none;
+}
+
+.picker:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+.picker option {
+    background: var(--surface);
+    color: var(--text);
+}

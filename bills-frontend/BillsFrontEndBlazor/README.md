@@ -286,6 +286,38 @@ Selecting rows, with the bulk bar above them:
 Concurrent writes are kept off each other: a bill already being written by its own
 row is excluded from the bulk call, so the two paths cannot race on the same row.
 
+**Repeating bills** reach the page in four places:
+
+<img src="../../docs/screenshots/repeat-sheet-phone.png" width="300" alt="The repeat sheet on a phone: Repeats every month, Pays itself ticked, and the date of the next bill">
+
+- **A Repeats chip in the add box.** `Rent 1850 1st monthly` shows
+  an **Every month** chip (titled Repeats) beside the payee, amount and date, and the chip is a
+  select, so a misread frequency is one tap to correct. It wears the same
+  outlined pill as the other three, and drops to its own line at 390px, because
+  a native select is as wide as its longest option
+- **A ↻ button on every row**, lit while the bill repeats. Its title says how:
+  "Repeats every 2 months — Rent". It opens the **sheet**, which has *Repeats*,
+  *Pays itself*, *Charged to a card* and a preview line — "Next bill: …", "Adds 3
+  bills: …" — built from the same `RepeatSchedule` the API uses, so the two cannot
+  disagree about a date. For a bill that already repeats the preview shows the
+  server's `nextDueDate`, which is the schedule as saved, so a change made in the
+  sheet shows after Save. *Stop repeating* asks first and removes the unpaid bills
+  due after today; paid and late ones stay. With Pays itself ticked, the preview
+  adds "The one already due is marked paid." or "The 2 already due are marked
+  paid." when some of the new bills are due today or earlier
+- **" · pays itself" on rows** that will be paid by themselves and are still ahead:
+  "in 3 days · pays itself", and "pays itself" alone more than a week out. A bill
+  due today reads just "due today": a series that pays itself is paid the moment
+  it is read on or after its date, so one still unpaid is one you un-paid
+- **Three new fields in the New bill form:** Repeats, Pays itself and Charged to a
+  card, so a bill can start a series, or be charged to a card, as it is created
+
+When the API refuses a write, the toast shows its own sentence — a schedule that
+is out of range, a bill too far back, a bill that is both a card payment and
+charged to a card, a date the series already has a bill on — rather than a
+general "could not save". A stale series version still says the bill was changed
+by someone else, because that one is fixed by reloading.
+
 ### 🛍️ Spending (`/spending`)
 
 <img src="../../docs/screenshots/spending-phone.png" width="300" alt="The Spending page on a phone: the month's total and what is pending, categories ranked by cost, and the month's purchases">

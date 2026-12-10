@@ -182,6 +182,12 @@ header {
     color: var(--late);
 }
 
+/* Lit while the bill repeats. */
+.icon-button.is-on {
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
 /* Below the width where six columns stop fitting, the row folds onto two lines
    rather than squeezing: who and how much, then when, what state it is in, and
    the way to be rid of it. Every cell keeps its markup and its behaviour — the

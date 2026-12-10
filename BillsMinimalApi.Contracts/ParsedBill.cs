@@ -20,6 +20,13 @@ public sealed class ParsedBill
     public DateTime? DueDate { get; set; }
 
     /// <summary>
+    /// A schedule read from the end of the line ("monthly", "every 2 weeks"), or
+    /// null. Not part of <see cref="Confidence"/>, which is about payee, amount
+    /// and date only.
+    /// </summary>
+    public RepeatSchedule? Repeat { get; set; }
+
+    /// <summary>
     /// <see cref="ParseConfidence.High"/> only when all three fields resolved.
     /// A string rather than an enum because it crosses the wire as one.
     /// </summary>

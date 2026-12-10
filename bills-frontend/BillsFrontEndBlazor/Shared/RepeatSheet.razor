@@ -1,0 +1,163 @@
+@using BillsFrontEndBlazor.Models
+@using BillsMinimalApi.Contracts
+
+@* The ↻ button's sheet: how a bill repeats and how it is paid. The page's own
+   modal markup, so it reads like the New bill form, and Bootstrap makes it
+   all but full width on a phone. It holds the choices until Save; the page
+   does the writes, as it does for every other control on this page. *@
+<div class="modal fade show d-block" tabindex="-1" role="dialog"
+     style="background-color: var(--scrim);">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                <h5 class="modal-title">
+                    <Icon Name="repeat" Size="18" Class="me-2" />
+                    @Bill.PayeeName
+                </h5>
+                <button type="button" class="btn-close" aria-label="Close"
+                        disabled="@Busy" @onclick="OnClose"></button>
+            </div>
+
+            @if (_confirmingStop)
+            {
+                <div class="modal-body">
+                    <p class="mb-0">Stop repeating? Its unpaid bills due after today are removed; paid and late ones stay.</p>
+                </div>
+
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" disabled="@Busy"
+                            @onclick="() => _confirmingStop = false">
+                        Keep
+                    </button>
+                    <button type="button" class="btn btn-danger" disabled="@Busy" @onclick="OnStop">
+                        @if (Busy)
+                        {
+                            <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                        }
+                        Stop
+                    </button>
+                </div>
+            }
+            else
+            {
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label" for="repeat-schedule">Repeats</label>
+                        <RepeatPicker Id="repeat-schedule"
+                                      Class="form-select"
+                                      Label="Repeats"
+                                      Value="@_schedule"
+                                      OffersNone="@(Bill.Repeat is null)"
+                                      Disabled="@Busy"
+                                      Changed="@(value => _schedule = value)" />
+                    </div>
+
+                    @if (_schedule is not null)
+                    {
+                        <div class="form-check mb-2">
+                            <input class="form-check-input" type="checkbox" id="repeat-pays-itself"
+                                   disabled="@Busy" @bind="_paysItself" />
+                            <label class="form-check-label" for="repeat-pays-itself">
+                                Pays itself
+                                <span class="text-body-secondary small">— marked paid on its due date</span>
+                            </label>
+                        </div>
+                    }
+
+                    @* Hidden on a card payment: paying a card off records no
+                       spending, so there is nothing to keep pending. *@
+                    @if (!Bill.IsCardPayment)
+                    {
+                        <div class="form-check mb-2">
+                            <input class="form-check-input" type="checkbox" id="repeat-card"
+                                   disabled="@Busy" @bind="_chargedToCard" />
+                            <label class="form-check-label" for="repeat-card">
+                                Charged to a card
+                                <span class="text-body-secondary small">— its spending stays pending until you pay the card</span>
+                            </label>
+                        </div>
+                    }
+
+                    @if (PreviewText is { } preview)
+                    {
+                        <p class="small mt-3 mb-0 @(IsTooOld ? "text-danger" : "text-body-secondary")">@preview</p>
+                    }
+                </div>
+
+                <div class="modal-footer">
+                    @if (Bill.Repeat is not null)
+                    {
+                        <button type="button" class="btn btn-outline-danger me-auto" disabled="@Busy"
+                                @onclick="() => _confirmingStop = true">
+                            Stop repeating
+                        </button>
+                    }
+                    <button type="button" class="btn btn-secondary" disabled="@Busy" @onclick="OnClose">
+                        Cancel
+                    </button>
+                    <button type="button" class="btn btn-primary" disabled="@(Busy || IsTooOld)" @onclick="SaveAsync">
+                        @if (Busy)
+                        {
+                            <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                        }
+                        Save
+                    </button>
+                </div>
+            }
+
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public Bill Bill { get; set; } = default!;
+
+    /// <summary>Midnight UTC — the page's own today, the same one it cuts its
+    /// sections on.</summary>
+    [Parameter, EditorRequired]
+    public DateTime Today { get; set; }
+
+    [Parameter]
+    public bool Busy { get; set; }
+
+    [Parameter]
+    public EventCallback<RepeatChoice> OnSave { get; set; }
+
+    [Parameter]
+    public EventCallback OnStop { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    private RepeatSchedule? _schedule;
+    private bool _paysItself;
+    private bool _chargedToCard;
+    private bool _confirmingStop;
+
+    protected override void OnInitialized()
+    {
+        _schedule = Bill.Repeat?.Schedule();
+        _paysItself = Bill.Repeat?.PaysItself ?? false;
+        _chargedToCard = Bill.ChargedToCard;
+    }
+
+    /// <summary>The API refuses to start a series more than a year back; say so
+    /// before Save, not after.</summary>
+    private bool IsTooOld =>
+        Bill.Repeat is null
+        && _schedule is not null
+        && Bill.DueDate is { } due
+        && RepeatSchedule.IsTooOld(due, Today);
+
+    private string? PreviewText => (Bill.Repeat, _schedule, Bill.DueDate) switch
+    {
+        ({ } repeat, _, _) => RepeatPreview.Existing(repeat.NextDueDate),
+        (null, { } schedule, { } due) => RepeatPreview.Starting(schedule, due, Today, _paysItself),
+        _ => null,
+    };
+
+    private Task SaveAsync() =>
+        OnSave.InvokeAsync(new RepeatChoice(_schedule, _schedule is not null && _paysItself, _chargedToCard));
+}

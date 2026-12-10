@@ -59,6 +59,13 @@
                                         {
                                             b.Category = choice.Category;
                                             b.IsCardPayment = choice.IsCardPayment;
+
+                                            // A card payment can't also be charged to a
+                                            // card, and the API refuses the two together.
+                                            if (choice.IsCardPayment)
+                                            {
+                                                b.ChargedToCard = false;
+                                            }
                                         })))" />
                 </span>
 
@@ -130,6 +137,18 @@
                 </button>
 
                 <span class="actions">
+                    @* ↻: how the bill repeats and how it is paid. Lit while it
+                       repeats, so a series shows in the list without a column of
+                       its own. *@
+                    <button type="button"
+                            class="icon-button @(bill.Repeat is not null ? "is-on" : null)"
+                            title="@RepeatLabel(bill)"
+                            aria-label="@RepeatLabel(bill)"
+                            disabled="@BusyIds.Contains(bill.Id)"
+                            @onclick="@(() => OnRepeat.InvokeAsync(bill))">
+                        <Icon Name="repeat" Size="16" />
+                    </button>
+
                     <button type="button" class="icon-button danger" title="Delete"
                             aria-label="Delete @bill.PayeeName"
                             @onclick="@(() => OnDelete.InvokeAsync(bill))">
@@ -199,6 +218,15 @@
     [Parameter]
     public EventCallback<Bill> OnDelete { get; set; }
 
+    /// <summary>Raised by a row's ↻ button. The page opens the repeat sheet.</summary>
+    [Parameter]
+    public EventCallback<Bill> OnRepeat { get; set; }
+
+    /// <summary>"Repeats every month — Rent", or "Make Rent repeat".</summary>
+    private static string RepeatLabel(Bill bill) => bill.Repeat is { } repeat
+        ? $"Repeats {repeat.Schedule().Describe()} — {bill.PayeeName}"
+        : $"Make {bill.PayeeName} repeat";
+
     /// <summary>
     /// Past its due date and still unpaid. A section can contain an overdue bill
     /// even when it is not the Late section: toggling a paid bill back to unpaid
@@ -246,7 +274,11 @@
         bill.DueDate?.ToString("MMM d, yyyy") ?? "—";
 
     /// <summary>How far off the due date is, in plain words. Only for unpaid
-    /// bills — once something is paid, how late it was is history.</summary>
+    /// bills — once something is paid, how late it was is history. An unpaid
+    /// bill that pays itself and is still ahead says so: it will move to Paid by
+    /// itself on its date. One due today does not, because a bill that pays
+    /// itself is paid the moment it is read on or after its date — so an unpaid
+    /// one due today is one you un-paid, and it will not pay itself again.</summary>
     private static string? DueRelativeText(Bill bill, DateTime today)
     {
         if (bill.Paid || bill.DueDate is not { } due)
@@ -256,7 +288,7 @@
 
         var days = (due.Date - today.Date).Days;
 
-        return days switch
+        var when = days switch
         {
             0 => "due today",
             1 => "due tomorrow",
@@ -265,5 +297,12 @@
             <= 7 => $"in {days} days",
             _ => null,
         };
+
+        if (days > 0 && bill.Repeat is { PaysItself: true })
+        {
+            return when is null ? "pays itself" : $"{when} · pays itself";
+        }
+
+        return when;
     }
 }

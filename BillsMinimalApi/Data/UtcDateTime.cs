@@ -35,6 +35,13 @@ public static class UtcDateTime
     /// </summary>
     public static DateTime Today => DateTime.UtcNow.Date;
 
+    /// <summary>
+    /// Today's UTC date by <paramref name="time"/> — the clock tests can move.
+    /// Repeating bills read today this way; the older routes still use
+    /// <see cref="Today"/>.
+    /// </summary>
+    public static DateTime TodayFrom(TimeProvider time) => time.GetUtcNow().UtcDateTime.Date;
+
     public static DateTime Normalize(DateTime value) => value.Kind switch
     {
         DateTimeKind.Utc => value,

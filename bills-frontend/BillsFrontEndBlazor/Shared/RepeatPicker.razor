@@ -1,0 +1,85 @@
+@using BillsMinimalApi.Contracts
+
+@* How often a bill repeats, as a native <select>: on a phone it opens the
+   system picker in one tap, as CategoryPicker does. A chip in the add box
+   (class "picker", styled in RepeatPicker.razor.css, then outlined like the
+   chips beside it by QuickAddBill.razor.css) and a form field in the
+   New bill form and the repeat sheet (class "form-select"). One-way value
+   plus a callback: whoever holds the value owns it. *@
+<select id="@Id"
+        class="@Class"
+        aria-label="@Label"
+        title="@Label"
+        disabled="@Disabled"
+        value="@KeyOf(Value)"
+        @onchange="OnChangeAsync">
+    @if (OffersNone)
+    {
+        <option value="@NoneKey">Doesn't repeat</option>
+    }
+    @foreach (var choice in Options)
+    {
+        <option value="@KeyOf(choice)">@Capitalise(choice.Describe())</option>
+    }
+</select>
+
+@code {
+    private const string NoneKey = "none";
+
+    [Parameter]
+    public RepeatSchedule? Value { get; set; }
+
+    /// <summary>"repeats", or "Repeats" in a form.</summary>
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = string.Empty;
+
+    /// <summary>For a form's &lt;label for&gt;.</summary>
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string Class { get; set; } = "picker";
+
+    /// <summary>Offers "Doesn't repeat". Off on a bill that already repeats,
+    /// where stopping is its own button.</summary>
+    [Parameter]
+    public bool OffersNone { get; set; } = true;
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public EventCallback<RepeatSchedule?> Changed { get; set; }
+
+    /// <summary>The fixed choices, plus the current schedule when it is not one
+    /// of them — every 4 weeks, typed in the add box.</summary>
+    private IEnumerable<RepeatSchedule> Options =>
+        Value is { } current && !RepeatSchedule.Choices.Contains(current)
+            ? RepeatSchedule.Choices.Append(current)
+            : RepeatSchedule.Choices;
+
+    private static string KeyOf(RepeatSchedule? schedule) =>
+        schedule is null ? NoneKey : $"{(int)schedule.Unit}-{schedule.Every}";
+
+    private static string Capitalise(string text) => char.ToUpperInvariant(text[0]) + text[1..];
+
+    private Task OnChangeAsync(ChangeEventArgs e)
+    {
+        var raw = e.Value?.ToString();
+
+        RepeatSchedule? chosen = null;
+
+        if (raw != NoneKey)
+        {
+            chosen = Options.FirstOrDefault(option => KeyOf(option) == raw);
+
+            if (chosen is null)
+            {
+                return Task.CompletedTask;
+            }
+        }
+
+        // Nothing to say when the choice is what it already was.
+        return chosen == Value ? Task.CompletedTask : Changed.InvokeAsync(chosen);
+    }
+}

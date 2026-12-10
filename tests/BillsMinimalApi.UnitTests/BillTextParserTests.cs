@@ -241,4 +241,122 @@ public sealed class BillTextParserTests
         Assert.NotNull(parsed.DueDate);
         Assert.Equal(ParseConfidence.Low, parsed.Confidence);
     }
+
+    private static DateTime Utc(int year, int month, int day) => new(year, month, day, 0, 0, 0, DateTimeKind.Utc);
+
+    [Theory]
+    [InlineData("weekly", RepeatUnit.Week, 1)]
+    [InlineData("every week", RepeatUnit.Week, 1)]
+    [InlineData("biweekly", RepeatUnit.Week, 2)]
+    [InlineData("fortnightly", RepeatUnit.Week, 2)]
+    [InlineData("every other week", RepeatUnit.Week, 2)]
+    [InlineData("every 2 weeks", RepeatUnit.Week, 2)]
+    [InlineData("every 4 weeks", RepeatUnit.Week, 4)]
+    [InlineData("every 1 week", RepeatUnit.Week, 1)]
+    [InlineData("monthly", RepeatUnit.Month, 1)]
+    [InlineData("every month", RepeatUnit.Month, 1)]
+    [InlineData("every other month", RepeatUnit.Month, 2)]
+    [InlineData("every 2 months", RepeatUnit.Month, 2)]
+    [InlineData("quarterly", RepeatUnit.Month, 3)]
+    [InlineData("every 3 months", RepeatUnit.Month, 3)]
+    [InlineData("every 6 months", RepeatUnit.Month, 6)]
+    [InlineData("yearly", RepeatUnit.Month, 12)]
+    [InlineData("annually", RepeatUnit.Month, 12)]
+    [InlineData("every year", RepeatUnit.Month, 12)]
+    [InlineData("every 12 months", RepeatUnit.Month, 12)]
+    [InlineData("MONTHLY", RepeatUnit.Month, 1)]
+    [InlineData("monthly.", RepeatUnit.Month, 1)]
+    public void A_schedule_at_the_end_is_read_and_the_date_still_comes_out(string phrase, RepeatUnit unit, int every)
+    {
+        var parsed = BillTextParser.Parse($"Rent 1850 aug 21 {phrase}", Today);
+
+        Assert.Equal(new RepeatSchedule(unit, every), parsed.Repeat);
+        Assert.Equal(Utc(2026, 8, 21), parsed.DueDate);
+        Assert.Equal("Rent", parsed.Payee);
+        Assert.Equal(1850m, parsed.Amount);
+        Assert.Equal(ParseConfidence.High, parsed.Confidence);
+    }
+
+    [Theory]
+    [InlineData("Gym 25 fri every 5 weeks")]
+    [InlineData("Gym 25 fri every 13 months")]
+    [InlineData("Gym 25 fri every 0 months")]
+    [InlineData("Gym 25 fri every other year")]
+    public void A_schedule_out_of_range_is_not_taken_and_the_line_is_not_cut(string line)
+    {
+        var parsed = BillTextParser.Parse(line, Today);
+
+        Assert.Null(parsed.Repeat);
+        Assert.Null(parsed.DueDate);
+        Assert.Equal(ParseConfidence.Low, parsed.Confidence);
+    }
+
+    [Fact]
+    public void A_schedule_with_no_date_leaves_the_date_for_you()
+    {
+        var parsed = BillTextParser.Parse("Netflix 16.99 monthly", Today);
+
+        Assert.Equal(new RepeatSchedule(RepeatUnit.Month, 1), parsed.Repeat);
+        Assert.Equal("Netflix", parsed.Payee);
+        Assert.Equal(16.99m, parsed.Amount);
+        Assert.Null(parsed.DueDate);
+        Assert.Equal(ParseConfidence.Low, parsed.Confidence);
+    }
+
+    [Fact]
+    public void A_weekday_and_a_schedule_read_together()
+    {
+        var parsed = BillTextParser.Parse("Gym 25 fri every 2 weeks", Today);
+
+        Assert.Equal(new RepeatSchedule(RepeatUnit.Week, 2), parsed.Repeat);
+        Assert.Equal(Utc(2026, 8, 21), parsed.DueDate);
+        Assert.Equal(25m, parsed.Amount);
+    }
+
+    [Fact]
+    public void A_line_without_a_schedule_has_none()
+    {
+        Assert.Null(BillTextParser.Parse("Verizon 89.20 fri", Today).Repeat);
+    }
+
+    [Theory]
+    [InlineData("Rent 1850 1st", 2026, 9, 1)]
+    [InlineData("Rent 1850 19th", 2026, 8, 19)]
+    [InlineData("Rent 1850 20th", 2026, 8, 20)]
+    [InlineData("Rent 1850 on the 31st", 2026, 8, 31)]
+    [InlineData("Rent 1850 due the 2nd", 2026, 9, 2)]
+    [InlineData("Rent 1850 3RD", 2026, 9, 3)]
+    [InlineData("Rent 1850 dec 1st", 2026, 12, 1)]
+    [InlineData("Rent 1850 1st dec", 2026, 12, 1)]
+    [InlineData("Rent 1850 aug 22nd", 2026, 8, 22)]
+    public void A_day_ordinal_is_the_next_date_with_that_day(string line, int year, int month, int day)
+    {
+        Assert.Equal(Utc(year, month, day), BillTextParser.Parse(line, Today).DueDate);
+    }
+
+    [Fact]
+    public void A_day_the_month_lacks_moves_to_the_next_month_that_has_it()
+    {
+        var november = Utc(2026, 11, 10);
+
+        Assert.Equal(Utc(2026, 12, 31), BillTextParser.Parse("Rent 1850 31st", november).DueDate);
+    }
+
+    [Theory]
+    [InlineData("Rent 1850 0th")]
+    [InlineData("Rent 1850 32nd")]
+    public void An_ordinal_that_is_no_day_gives_no_date(string line)
+    {
+        Assert.Null(BillTextParser.Parse(line, Today).DueDate);
+    }
+
+    [Fact]
+    public void An_ordinal_and_a_schedule_read_together()
+    {
+        var parsed = BillTextParser.Parse("Rent 1850 1st monthly", Today);
+
+        Assert.Equal(Utc(2026, 9, 1), parsed.DueDate);
+        Assert.Equal(new RepeatSchedule(RepeatUnit.Month, 1), parsed.Repeat);
+        Assert.Equal(ParseConfidence.High, parsed.Confidence);
+    }
 }

@@ -16,7 +16,8 @@ public enum SpendingChange
 /// How a bill becomes spending.
 /// <para>
 /// A bill should have an expense exactly when it is paid and is not a credit
-/// card payment. Every write to a bill reconciles against that one sentence:
+/// card payment. Its expense is Pending while the bill is charged to
+/// a card. Every write to a bill reconciles against that one sentence:
 /// the decision is <see cref="Decide"/>, pure so it is unit tested, and
 /// <see cref="ReconcileAsync"/> applies it to the DbContext so the bill and its
 /// expense commit in the caller's single SaveChanges.
@@ -37,7 +38,7 @@ public static class BillSpending
 
     /// <param name="date">
     /// The day it counts as spent: today for a bill being paid now, the due date
-    /// for a bill the seeder creates already paid.
+    /// for a bill that paid itself or that the seeder creates already paid.
     /// </param>
     public static Expense NewExpense(Bill bill, DateTime date)
     {
@@ -48,6 +49,9 @@ public static class BillSpending
             Bill = bill,
             OwnerId = bill.OwnerId,
             Date = date,
+
+            // On a card, it is spending on credit until the card is paid.
+            Paid = !bill.ChargedToCard,
         };
 
         Mirror(bill, expense);
@@ -56,14 +60,15 @@ public static class BillSpending
 
     /// <summary>
     /// Copies what the expense shows from the bill. Not the date: an edit to a
-    /// paid bill's amount does not move when it was paid.
+    /// paid bill's amount does not move when it was paid. Not whether it is
+    /// paid either: once the bill has made it, clearing a pending expense is the
+    /// Spending page's to do, and an edit to the bill must not undo it.
     /// </summary>
     public static void Mirror(Bill bill, Expense expense)
     {
         expense.Merchant = bill.PayeeName;
         expense.Total = bill.PaymentDue;
         expense.Category = bill.Category;
-        expense.Paid = true;
     }
 
     /// <summary>
@@ -90,6 +95,15 @@ public static class BillSpending
 
             case SpendingChange.Update:
                 Mirror(bill, existing!);
+
+                // Turning the card flag on or off is the one bill edit that
+                // changes whether its spending is on credit.
+                var charged = db.Entry(bill).Property(b => b.ChargedToCard);
+                if (charged.OriginalValue != charged.CurrentValue)
+                {
+                    existing!.Paid = !bill.ChargedToCard;
+                }
+
                 break;
 
             case SpendingChange.Remove:

@@ -9,7 +9,8 @@ namespace BillsMinimalApi.Parsing;
 /// <para>
 /// The grammar is positional and deliberately small: the payee is everything up
 /// to the first number, the amount is that number, and the date is whatever
-/// follows it. Anything outside the grammar comes back as a partial reading with
+/// follows it. A schedule ("monthly", "every 2 weeks") may end the line; it is read and removed
+/// before the date is. Anything outside the grammar comes back as a partial reading with
 /// <see cref="ParseConfidence.Low"/> rather than an error — the client shows the
 /// reading and lets the user fix it, so a miss costs a keystroke, not a failure.
 /// </para>
@@ -78,11 +79,25 @@ public static partial class BillTextParser
     // \d{2}|\d{4} in that order is fine even though .NET alternation is
     // ordered: "2027" matches \d{2} as "20", then fails the anchor and
     // backtracks into \d{4}. NumericDatePattern above has always relied on it.
-    [GeneratedRegex(@"^(?<name>[A-Za-z]+)\.?\s+(?<day>\d{1,2}),?(?:\s+(?<year>\d{2}|\d{4}))?$")]
+    // An ordinal suffix ("dec 1st") is allowed after the day.
+    [GeneratedRegex(@"^(?<name>[A-Za-z]+)\.?\s+(?<day>\d{1,2})(?i:st|nd|rd|th)?,?(?:\s+(?<year>\d{2}|\d{4}))?$")]
     private static partial Regex MonthFirstPattern();
 
-    [GeneratedRegex(@"^(?<day>\d{1,2})\s+(?<name>[A-Za-z]+)\.?,?(?:\s+(?<year>\d{2}|\d{4}))?$")]
+    [GeneratedRegex(@"^(?<day>\d{1,2})(?i:st|nd|rd|th)?\s+(?<name>[A-Za-z]+)\.?,?(?:\s+(?<year>\d{2}|\d{4}))?$")]
     private static partial Regex DayFirstPattern();
+
+    // A schedule at the very end of what follows the amount. The one-word
+    // phrases are spelled out and the "every ..." ones are built from parts, and
+    // "every other year" — not a schedule this app offers — is refused in
+    // ReadSchedule rather than half-read.
+    [GeneratedRegex(
+        @"(?:^|\s)(?:(?<word>weekly|biweekly|fortnightly|monthly|quarterly|yearly|annually)|every\s+(?<other>other\s+)?(?<unit>week|month|year)|every\s+(?<n>\d{1,2})\s+(?<units>weeks?|months?))[\s.,;:\-]*$",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex SchedulePattern();
+
+    // "1st", "the 15th": a day of the month on its own.
+    [GeneratedRegex(@"^(?:the\s+)?(?<day>\d{1,2})(?:st|nd|rd|th)$", RegexOptions.IgnoreCase)]
+    private static partial Regex OrdinalDayPattern();
 
     /// <param name="today">
     /// Midnight UTC of the day the request arrived. Passed in rather than read
@@ -127,7 +142,18 @@ public static partial class BillTextParser
             parsed.Amount = value;
         }
 
-        if (TryResolveDate(input[(amount.Index + amount.Length)..], today, out var due))
+        // Everything after the amount. A schedule at its end is read and cut
+        // off first, so "1st monthly" leaves "1st" for the date grammar.
+        var rest = input[(amount.Index + amount.Length)..];
+
+        var schedule = SchedulePattern().Match(rest);
+        if (schedule.Success && ReadSchedule(schedule) is { } repeat)
+        {
+            parsed.Repeat = repeat;
+            rest = rest[..schedule.Index];
+        }
+
+        if (TryResolveDate(rest, today, out var due))
         {
             parsed.DueDate = due;
         }
@@ -196,6 +222,15 @@ public static partial class BillTextParser
             return true;
         }
 
+        var ordinal = OrdinalDayPattern().Match(cleaned);
+        if (ordinal.Success)
+        {
+            return TryNextDayOfMonth(
+                int.Parse(ordinal.Groups["day"].Value, CultureInfo.InvariantCulture),
+                today,
+                out due);
+        }
+
         var numeric = NumericDatePattern().Match(cleaned);
         if (numeric.Success)
         {
@@ -232,6 +267,82 @@ public static partial class BillTextParser
                     year,
                     today,
                     out due);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The schedule a <see cref="SchedulePattern"/> match names, or null when it
+    /// names none this app offers — "every other year", or a count out of range.
+    /// Null leaves the text uncut, so the date grammar sees it whole and the
+    /// reading comes back incomplete rather than quietly wrong.
+    /// </summary>
+    private static RepeatSchedule? ReadSchedule(Match match)
+    {
+        if (match.Groups["word"].Success)
+        {
+            return match.Groups["word"].Value.ToLowerInvariant() switch
+            {
+                "weekly" => new RepeatSchedule(RepeatUnit.Week, 1),
+                "biweekly" or "fortnightly" => new RepeatSchedule(RepeatUnit.Week, 2),
+                "monthly" => new RepeatSchedule(RepeatUnit.Month, 1),
+                "quarterly" => new RepeatSchedule(RepeatUnit.Month, 3),
+                _ => new RepeatSchedule(RepeatUnit.Month, 12),
+            };
+        }
+
+        if (match.Groups["unit"].Success)
+        {
+            var other = match.Groups["other"].Success;
+
+            return match.Groups["unit"].Value.ToLowerInvariant() switch
+            {
+                "week" => new RepeatSchedule(RepeatUnit.Week, other ? 2 : 1),
+                "month" => new RepeatSchedule(RepeatUnit.Month, other ? 2 : 1),
+                _ => other ? null : new RepeatSchedule(RepeatUnit.Month, 12),
+            };
+        }
+
+        var unit = match.Groups["units"].Value.StartsWith("week", StringComparison.OrdinalIgnoreCase)
+            ? RepeatUnit.Week
+            : RepeatUnit.Month;
+
+        var counted = new RepeatSchedule(unit, int.Parse(match.Groups["n"].Value, CultureInfo.InvariantCulture));
+
+        return counted.IsValid() ? counted : null;
+    }
+
+    /// <summary>
+    /// The next date on <paramref name="day"/> of a month, today included. A
+    /// month without that day is skipped. Three months always suffice: any two
+    /// months in a row include one with 31 days.
+    /// </summary>
+    private static bool TryNextDayOfMonth(int day, DateTime today, out DateTime due)
+    {
+        due = default;
+
+        if (day is < 1 or > 31)
+        {
+            return false;
+        }
+
+        var month = new DateTime(today.Year, today.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        for (var i = 0; i < 3; i++, month = month.AddMonths(1))
+        {
+            if (day > DateTime.DaysInMonth(month.Year, month.Month))
+            {
+                continue;
+            }
+
+            var candidate = month.AddDays(day - 1);
+
+            if (candidate >= today.Date)
+            {
+                due = candidate;
+                return true;
             }
         }
 

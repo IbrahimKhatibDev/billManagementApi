@@ -136,7 +136,8 @@
                            OnTogglePaid="@TogglePaidAsync"
                            OnDisarmPaid="@DisarmPaid"
                            OnFieldEdited="@SaveEditAsync"
-                           OnDelete="@OpenDeleteModal" />
+                           OnDelete="@OpenDeleteModal"
+                           OnRepeat="@OpenRepeat" />
             }
         </div>
 
@@ -236,6 +237,37 @@
                         <div class="form-check">
                             <input class="form-check-input" type="checkbox" id="form-paid" @bind="_formBill.Paid" />
                             <label class="form-check-label" for="form-paid">Already paid</label>
+                        </div>
+
+                        <div class="mt-3 mb-2">
+                            <label class="form-label" for="form-repeat">Repeats</label>
+                            <RepeatPicker Id="form-repeat"
+                                          Class="form-select"
+                                          Label="Repeats"
+                                          Value="@_formRepeat"
+                                          Changed="@(value => _formRepeat = value)" />
+                        </div>
+
+                        @if (_formRepeat is not null)
+                        {
+                            <div class="form-check mb-2">
+                                <input class="form-check-input" type="checkbox" id="form-pays-itself"
+                                       @bind="_formPaysItself" />
+                                <label class="form-check-label" for="form-pays-itself">
+                                    Pays itself
+                                    <span class="text-body-secondary small">— marked paid on its due date</span>
+                                </label>
+                            </div>
+                        }
+
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="form-charged"
+                                   @bind="_formBill.ChargedToCard"
+                                   disabled="@_formBill.IsCardPayment" />
+                            <label class="form-check-label" for="form-charged">
+                                Charged to a card
+                                <span class="text-body-secondary small">— its spending stays pending until you pay the card</span>
+                            </label>
                         </div>
                     </div>
 
@@ -359,4 +391,15 @@
             </div>
         </div>
     </div>
+}
+
+<!-- REPEAT SHEET -->
+@if (_repeatTarget is { } repeatBill)
+{
+    <RepeatSheet Bill="@repeatBill"
+                 Today="@_today"
+                 Busy="@_isSaving"
+                 OnSave="@SaveRepeatAsync"
+                 OnStop="@StopRepeatAsync"
+                 OnClose="@CloseRepeat" />
 }

@@ -161,6 +161,9 @@ namespace BillsFrontEndBlazor.Pages
         private bool _isCreating;
 
         private Bill _formBill = new();
+        private RepeatSchedule? _formRepeat;
+        private bool _formPaysItself;
+        private Bill? _repeatTarget;
         private Bill? _deleteTarget;
         private bool _isSaving;
 
@@ -693,12 +696,13 @@ namespace BillsFrontEndBlazor.Pages
 
         /// <summary>A card payment is stored with the category Other, so ticking
         /// the box must not leave an earlier choice behind the disabled
-        /// select.</summary>
+        /// select, and a card payment can't also be charged to a card.</summary>
         private void ResetCategoryForCardPayment()
         {
             if (_formBill.IsCardPayment)
             {
                 _formBill.Category = SpendingCategory.Other;
+                _formBill.ChargedToCard = false;
             }
         }
 
@@ -715,6 +719,8 @@ namespace BillsFrontEndBlazor.Pages
             // UTC, which Normalize hands straight back, and it is the same date
             // this page cuts its sections on. See the field for why it is UTC.
             _formBill = new Bill { DueDate = _today };
+            _formRepeat = null;
+            _formPaysItself = false;
             _isCreating = true;
         }
 
@@ -834,6 +840,7 @@ namespace BillsFrontEndBlazor.Pages
             var amount = bill.PaymentDue;
             var category = bill.Category;
             var isCardPayment = bill.IsCardPayment;
+            var chargedToCard = bill.ChargedToCard;
 
             edit.Apply(bill);
 
@@ -848,6 +855,7 @@ namespace BillsFrontEndBlazor.Pages
                     bill.PaymentDue = amount;
                     bill.Category = category;
                     bill.IsCardPayment = isCardPayment;
+                    bill.ChargedToCard = chargedToCard;
 
                     Toasts.ShowError(result.ToMessage("update"));
 
@@ -882,6 +890,11 @@ namespace BillsFrontEndBlazor.Pages
 
             try
             {
+                // A schedule starts a series with the bill, in the same write.
+                _formBill.Repeat = _formRepeat is { } schedule
+                    ? new BillRepeat { Unit = schedule.Unit, Every = schedule.Every, PaysItself = _formPaysItself }
+                    : null;
+
                 var result = await BillService.CreateBillAsync(_formBill);
 
                 if (!result.Success)
@@ -958,6 +971,113 @@ namespace BillsFrontEndBlazor.Pages
             finally
             {
                 _isSaving = false;
+            }
+        }
+
+        private void OpenRepeat(Bill bill) => _repeatTarget = bill;
+
+        private void CloseRepeat()
+        {
+            _repeatTarget = null;
+            _isSaving = false;
+        }
+
+        /// <summary>
+        /// Saves the repeat sheet in up to two writes: the card flag through the
+        /// bill's own PUT, then the schedule through PUT /{id}/repeat — one is
+        /// the bill's and the other its series'. A first write that landed stays
+        /// if the second is refused, and the toast says why. Either way the sheet
+        /// closes and the list reloads, so nothing on screen is stale.
+        /// </summary>
+        private async Task SaveRepeatAsync(RepeatChoice choice)
+        {
+            if (_repeatTarget is not { } bill || _isSaving)
+            {
+                return;
+            }
+
+            _isSaving = true;
+
+            try
+            {
+                if (choice.ChargedToCard != bill.ChargedToCard)
+                {
+                    // The list's own bill is what gets sent, so a refused write
+                    // puts the flag back: the reload below cannot be relied on
+                    // to, because it fails too when the API is unreachable, and
+                    // the next inline edit of the row would save the flag.
+                    var chargedToCard = bill.ChargedToCard;
+                    bill.ChargedToCard = choice.ChargedToCard;
+
+                    var flagged = await BillService.UpdateBillAsync(bill);
+
+                    if (!flagged.Success)
+                    {
+                        bill.ChargedToCard = chargedToCard;
+                        Toasts.ShowError(flagged.ToMessage("update"));
+                        return;
+                    }
+                }
+
+                if (choice.Schedule is { } schedule && RepeatChanged(bill.Repeat, schedule, choice.PaysItself))
+                {
+                    var repeated = await BillService.SetRepeatAsync(bill.Id, new RepeatRequest
+                    {
+                        Unit = schedule.Unit,
+                        Every = schedule.Every,
+                        PaysItself = choice.PaysItself,
+                        Version = bill.Repeat?.Version,
+                    });
+
+                    if (!repeated.Success)
+                    {
+                        Toasts.ShowError(repeated.ToMessage("save"));
+                        return;
+                    }
+
+                    Toasts.ShowSuccess($"{bill.PayeeName} repeats {schedule.Describe()}.");
+                }
+                else
+                {
+                    Toasts.ShowSuccess("Bill updated");
+                }
+            }
+            finally
+            {
+                CloseRepeat();
+                AfterWrite();
+            }
+        }
+
+        private static bool RepeatChanged(BillRepeat? current, RepeatSchedule schedule, bool paysItself) =>
+            current is null || current.Schedule() != schedule || current.PaysItself != paysItself;
+
+        private async Task StopRepeatAsync()
+        {
+            if (_repeatTarget is not { } bill || _isSaving)
+            {
+                return;
+            }
+
+            _isSaving = true;
+
+            try
+            {
+                var result = await BillService.StopRepeatAsync(bill.Id);
+
+                if (result.Success)
+                {
+                    Toasts.ShowSuccess($"{bill.PayeeName} no longer repeats.");
+                }
+                else
+                {
+                    Toasts.ShowError(result.ToMessage("update"));
+                }
+            }
+            finally
+            {
+                CloseRepeat();
+                AfterWrite();
             }
         }
 

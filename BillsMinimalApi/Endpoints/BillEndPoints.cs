@@ -5,17 +5,31 @@ using BillsMinimalApi.Mappers;
 using BillsMinimalApi.Models;
 using BillsMinimalApi.Parsing;
 using BillsMinimalApi.Queries;
+using BillsMinimalApi.Repeating;
 using BillsMinimalApi.Spending;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace BillsMinimalApi.Endpoints
 {
     public static class BillEndPoints
     {
+        /// <summary>The unique index on (SeriesId, DueDate) — see AppDbContext.</summary>
+        private const string SeriesDateIndex = "IX_Bills_SeriesId_DueDate";
+
+        private static bool IsSeriesDateTaken(DbUpdateException ex) =>
+            ex.InnerException is PostgresException
+            {
+                SqlState: PostgresErrorCodes.UniqueViolation,
+                ConstraintName: SeriesDateIndex,
+            };
+
         public static void MapBillEndpoints(this IEndpointRouteBuilder app)
         {
+            // Every GET here first brings the user's repeating bills up to date.
             var group = app.MapGroup("/restapi/BillDtos")
-                       .WithTags("Bills");
+                       .WithTags("Bills")
+                       .AddEndpointFilter<CatchUpFilter>();
 
             // GET A PAGE
             //
@@ -46,6 +60,7 @@ namespace BillsMinimalApi.Endpoints
 
                 var filtered = db.Bills
                     .AsNoTracking()
+                    .Include(b => b.Series)
                     .ApplyFilters(query, today);
 
                 var totalCount = await filtered.CountAsync(cancellationToken);
@@ -109,16 +124,42 @@ namespace BillsMinimalApi.Endpoints
             // GET BY ID
             group.MapGet("/{id:long}", async (long id, AppDbContext db) =>
             {
-                var bill = await db.Bills.FindAsync(id);
+                var bill = await db.Bills
+                    .Include(b => b.Series)
+                    .SingleOrDefaultAsync(b => b.Id == id);
+
                 return bill is null ? Results.NotFound() : Results.Ok(BillMapper.ToDto(bill));
             });
 
             // POST
-            group.MapPost("/", async (BillDto dto, AppDbContext db) =>
+            group.MapPost("/", async (BillDto dto, AppDbContext db, TimeProvider time) =>
             {
+                if (dto.IsCardPayment && dto.ChargedToCard)
+                    return Results.BadRequest(BillMessages.BothCardFlags);
+
                 // ToNewEntity, not ToEntity: a client-supplied Id must never
                 // reach the identity column. See BillMapper for why.
                 var entity = BillMapper.ToNewEntity(dto);
+
+                // A schedule starts a series with the bill, in the same write.
+                if (dto.Repeat is { } repeat)
+                {
+                    var schedule = repeat.Schedule();
+                    if (!schedule.IsValid())
+                        return Results.BadRequest(BillMessages.InvalidSchedule);
+
+                    var today = UtcDateTime.TodayFrom(time);
+                    if (RepeatSchedule.IsTooOld(entity.DueDate, today))
+                        return Results.BadRequest(BillMessages.TooOld);
+
+                    if (!schedule.CanFollow(entity.DueDate))
+                        return Results.BadRequest(BillMessages.TooFarAhead);
+
+                    // The navigation, not SeriesId: neither row has an id yet,
+                    // and EF fills the key in when both are saved.
+                    entity.Series = RepeatingBills.Start(entity, schedule, repeat.PaysItself, today);
+                }
+
                 db.Bills.Add(entity);
 
                 // A bill can be created already paid, and then it is spending
@@ -131,20 +172,45 @@ namespace BillsMinimalApi.Endpoints
             });
 
             // PUT
-            group.MapPut("/{id:long}", async (long id, BillDto dto, AppDbContext db) =>
+            group.MapPut("/{id:long}", async (long id, BillDto dto, AppDbContext db, TimeProvider time) =>
             {
                 if (id != dto.Id)
                     return Results.BadRequest("ID mismatch");
 
-                var existing = await db.Bills.FindAsync(id);
+                if (dto.IsCardPayment && dto.ChargedToCard)
+                    return Results.BadRequest(BillMessages.BothCardFlags);
+
+                var existing = await db.Bills
+                    .Include(b => b.Series)
+                    .SingleOrDefaultAsync(b => b.Id == id);
+
                 if (existing is null)
                     return Results.NotFound();
 
+                var dueBefore = existing.DueDate;
+
                 BillMapper.ApplyEditableFields(dto, existing);
 
+                // Moving the series' latest bill moves the series: the next bill
+                // is made one step after wherever this one now is, on its day.
+                // Moving any other bill moves only that bill.
+                if (existing.Series is { Stopped: false } series
+                    && dueBefore == series.LastDueDate
+                    && existing.DueDate != dueBefore)
+                {
+                    if (RepeatSchedule.IsTooOld(existing.DueDate, UtcDateTime.TodayFrom(time)))
+                        return Results.BadRequest(BillMessages.TooOld);
+
+                    if (!series.Schedule().CanFollow(existing.DueDate))
+                        return Results.BadRequest(BillMessages.TooFarAhead);
+
+                    series.LastDueDate = existing.DueDate;
+                    series.AnchorDay = existing.DueDate.Day;
+                }
+
                 // Optimistic concurrency. EF builds the UPDATE's WHERE clause
-                // from the *original* value of the concurrency token, and
-                // FindAsync just loaded it microseconds ago — so assigning
+                // from the *original* value of the concurrency token, and the
+                // load above read it microseconds ago — so assigning
                 // existing.Version alone can never conflict. Overwriting
                 // OriginalValue with what the client believed the version to be
                 // is what makes the check real.
@@ -162,7 +228,11 @@ namespace BillsMinimalApi.Endpoints
                 }
                 catch (DbUpdateConcurrencyException)
                 {
-                    return Results.Conflict("The data has changed since your last read.");
+                    return Results.Conflict(BillMessages.Changed);
+                }
+                catch (DbUpdateException ex) when (IsSeriesDateTaken(ex))
+                {
+                    return Results.Conflict(BillMessages.DateTaken);
                 }
 
                 return Results.Ok(BillMapper.ToDto(existing));
@@ -175,7 +245,118 @@ namespace BillsMinimalApi.Endpoints
                 if (existing is null) return Results.NotFound();
 
                 db.Bills.Remove(existing);
+
+                // A series with no bill left has nothing to copy the next one
+                // from, so it has ended.
+                if (existing.SeriesId is { } seriesId
+                    && !await db.Bills.AnyAsync(b => b.SeriesId == seriesId && b.Id != id))
+                {
+                    var series = await db.BillSeries.FindAsync(seriesId);
+                    if (series is not null)
+                        series.Stopped = true;
+                }
+
                 await db.SaveChangesAsync();
+
+                return Results.NoContent();
+            });
+
+            // MAKE A BILL REPEAT, OR CHANGE HOW ITS SERIES REPEATS
+            //
+            // A bill in no series — or in one that has stopped — starts a new
+            // series from itself. A bill in a running series changes that
+            // series, checked against the version the sheet was opened with.
+            group.MapPut("/{id:long}/repeat", async (long id, RepeatRequest request, AppDbContext db, TimeProvider time) =>
+            {
+                var bill = await db.Bills
+                    .Include(b => b.Series)
+                    .SingleOrDefaultAsync(b => b.Id == id);
+
+                if (bill is null)
+                    return Results.NotFound();
+
+                var schedule = new RepeatSchedule(request.Unit, request.Every);
+                if (!schedule.IsValid())
+                    return Results.BadRequest(BillMessages.InvalidSchedule);
+
+                var today = UtcDateTime.TodayFrom(time);
+
+                if (bill.Series is { Stopped: false } series)
+                {
+                    if (request.Version != series.Version)
+                        return Results.Conflict(BillMessages.Changed);
+
+                    // The new schedule has to have a date after where the series
+                    // has reached.
+                    if (!schedule.CanFollow(series.LastDueDate))
+                        return Results.BadRequest(BillMessages.TooFarAhead);
+
+                    // EF checks the loaded version in the UPDATE's WHERE, which
+                    // catches a change that lands between this read and the save.
+                    series.Version++;
+                    RepeatingBills.Change(series, schedule, request.PaysItself, today);
+                }
+                else
+                {
+                    if (RepeatSchedule.IsTooOld(bill.DueDate, today))
+                        return Results.BadRequest(BillMessages.TooOld);
+
+                    if (!schedule.CanFollow(bill.DueDate))
+                        return Results.BadRequest(BillMessages.TooFarAhead);
+
+                    bill.Series = RepeatingBills.Start(bill, schedule, request.PaysItself, today);
+                    bill.Version++;
+                }
+
+                try
+                {
+                    await db.SaveChangesAsync();
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    return Results.Conflict(BillMessages.Changed);
+                }
+
+                return Results.Ok(BillMapper.ToDto(bill));
+            });
+
+            // STOP REPEATING
+            //
+            // The series is cancelled, so the bills it made ahead of time go too.
+            // Paid and late ones are history and stay. An unpaid bill has no
+            // expense, so nothing of the ledger changes. Stopping a bill that
+            // doesn't repeat is not an error: there is simply nothing to stop.
+            group.MapDelete("/{id:long}/repeat", async (long id, AppDbContext db, TimeProvider time) =>
+            {
+                var bill = await db.Bills
+                    .Include(b => b.Series)
+                    .SingleOrDefaultAsync(b => b.Id == id);
+
+                if (bill is null)
+                    return Results.NotFound();
+
+                if (bill.Series is { Stopped: false } series)
+                {
+                    var today = UtcDateTime.TodayFrom(time);
+
+                    series.Stopped = true;
+                    series.Version++;
+
+                    var ahead = await db.Bills
+                        .Where(b => b.SeriesId == series.Id && !b.Paid && b.DueDate > today)
+                        .ToListAsync();
+
+                    db.Bills.RemoveRange(ahead);
+
+                    try
+                    {
+                        await db.SaveChangesAsync();
+                    }
+                    catch (DbUpdateConcurrencyException)
+                    {
+                        return Results.Conflict(BillMessages.Changed);
+                    }
+                }
 
                 return Results.NoContent();
             });
