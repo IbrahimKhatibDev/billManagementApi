@@ -19,6 +19,8 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
     public DbSet<Bill> Bills => Set<Bill>();
 
+    public DbSet<BillSeries> BillSeries => Set<BillSeries>();
+
     public DbSet<Expense> Expenses => Set<Expense>();
 
     public DbSet<ReceiptPhoto> ReceiptPhotos => Set<ReceiptPhoto>();
@@ -117,6 +119,64 @@ public class AppDbContext : IdentityDbContext<AppUser>
         bill.Property(b => b.Category)
             .HasConversion<string>()
             .HasMaxLength(32);
+
+        // A bill's series. SetNull rather than Restrict: the app never deletes
+        // a series, but deleting a user cascades to both tables in one
+        // statement, and an immediate RESTRICT check could refuse that partway.
+        bill.HasOne(b => b.Series)
+            .WithMany()
+            .HasForeignKey(b => b.SeriesId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        // One bill per series per date: the backstop that makes two catch-ups at
+        // once harmless. NULLs are distinct in a Postgres unique index, so
+        // one-off bills are unaffected. The name is what PUT matches to answer a
+        // date clash with its own 409.
+        bill.HasIndex(b => new { b.SeriesId, b.DueDate })
+            .IsUnique()
+            .HasDatabaseName("IX_Bills_SeriesId_DueDate");
+
+        var series = modelBuilder.Entity<BillSeries>();
+
+        series.Property(s => s.OwnerId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        // The constraint and the cascade, with no navigation — as for Bill.
+        series.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(s => s.OwnerId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // The name, not the number, as for categories.
+        series.Property(s => s.Unit)
+            .HasConversion<string>()
+            .HasMaxLength(8);
+
+        series.Property(s => s.Version)
+            .IsConcurrencyToken();
+
+        series.Property(s => s.CreateTime)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        series.Property(s => s.UpdateTime).HasConversion(NullableUtcConverter);
+        series.Property(s => s.LastDueDate).HasConversion(UtcConverter);
+        series.Property(s => s.AutoPaidThrough).HasConversion(UtcConverter);
+
+        // Catch-up's first question on every read: "any series of mine not stopped?"
+        series.HasIndex(s => new { s.OwnerId, s.Stopped });
+
+        series.ToTable(table =>
+        {
+            table.HasCheckConstraint(
+                "CK_BillSeries_Every",
+                "(\"Unit\" = 'Week' AND \"Every\" BETWEEN 1 AND 4) OR (\"Unit\" = 'Month' AND \"Every\" BETWEEN 1 AND 12)");
+            table.HasCheckConstraint("CK_BillSeries_AnchorDay", "\"AnchorDay\" BETWEEN 1 AND 31");
+        });
+
+        // The same fail-closed ownership rule as Bills — see the comment there.
+        series.HasQueryFilter(s => s.OwnerId == _currentUser.Id);
 
         var expense = modelBuilder.Entity<Expense>();
 
@@ -251,7 +311,7 @@ public class AppDbContext : IdentityDbContext<AppUser>
     {
         var now = DateTime.UtcNow;
 
-        // IOwnedRecord rather than Bill: expenses and receipt photos carry the
+        // IOwnedRecord rather than Bill: expenses, series and receipt photos carry the
         // same server-owned columns and need exactly the same rules, and one
         // loop is one rule. The rows that can be edited are IAuditedRecord as
         // well, and get a version and an update time on top.

@@ -1,3 +1,4 @@
+using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.Models;
@@ -15,8 +16,27 @@ public static class BillMapper
         Paid = entity.Paid,
         Category = entity.Category,
         IsCardPayment = entity.IsCardPayment,
+        ChargedToCard = entity.ChargedToCard,
+        Repeat = ToRepeat(entity.Series),
         Version = entity.Version
     };
+
+    /// <summary>
+    /// How a bill repeats, or null when it is in no series or its series has
+    /// stopped. Needs the series loaded — every read that maps a bill includes
+    /// it.
+    /// </summary>
+    public static BillRepeat? ToRepeat(BillSeries? series) =>
+        series is null || series.Stopped
+            ? null
+            : new BillRepeat
+            {
+                Unit = series.Unit,
+                Every = series.Every,
+                PaysItself = series.PaysItself,
+                NextDueDate = series.Schedule().After(series.LastDueDate, series.AnchorDay),
+                Version = series.Version,
+            };
 
     /// <summary>
     /// Maps a DTO onto a brand-new entity, deliberately ignoring
@@ -53,5 +73,6 @@ public static class BillMapper
         entity.Paid = dto.Paid;
         entity.Category = dto.Category;
         entity.IsCardPayment = dto.IsCardPayment;
+        entity.ChargedToCard = dto.ChargedToCard;
     }
 }

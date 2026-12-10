@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.Net.Http.Headers;
@@ -63,6 +64,10 @@ builder.Services.AddAppRateLimiter(builder.Configuration);
 // The receipt-read budget, counted per user. A singleton because it holds the
 // counters. See ReceiptReadLimiter for why it is not one of the policies above.
 builder.Services.AddSingleton<ReceiptReadLimiter>();
+
+// The clock for "today" in repeating bills, and the one integration tests
+// replace. TryAdd, as ReceiptSetup does, so the order of the two never matters.
+builder.Services.TryAddSingleton(TimeProvider.System);
 
 // Whatever reads receipts. See ReceiptSetup.
 builder.Services.AddReceiptReading(builder.Configuration);

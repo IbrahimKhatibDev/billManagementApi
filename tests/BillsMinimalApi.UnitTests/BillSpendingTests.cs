@@ -68,4 +68,25 @@ public sealed class BillSpendingTests
         Assert.Equal(SpendingCategory.Utilities, expense.Category);
         Assert.Equal(originalDate, expense.Date);
     }
+
+    [Fact]
+    public void A_new_expense_from_a_bill_charged_to_a_card_is_pending()
+    {
+        var bill = NewBill(paid: true);
+        bill.ChargedToCard = true;
+
+        Assert.False(BillSpending.NewExpense(bill, bill.DueDate).Paid);
+    }
+
+    [Fact]
+    public void Mirror_leaves_whether_the_expense_is_paid_alone()
+    {
+        // Once a bill has made it, clearing a pending expense is the Spending
+        // page's business; an edit to the bill's amount must not undo it.
+        var expense = new Expense { Paid = false };
+
+        BillSpending.Mirror(NewBill(paid: true), expense);
+
+        Assert.False(expense.Paid);
+    }
 }

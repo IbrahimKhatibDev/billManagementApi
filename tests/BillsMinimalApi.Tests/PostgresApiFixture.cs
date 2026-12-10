@@ -75,6 +75,12 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     public FakeReceiptReader ReceiptReader { get; } = new();
 
     /// <summary>
+    /// The clock the API reads "today" from for repeating bills. Set it to put
+    /// the app on a given day; <see cref="ResetAsync"/> returns it to real time.
+    /// </summary>
+    public TestClock Clock { get; } = new();
+
+    /// <summary>
     /// A host whose receipt reader is <paramref name="reader"/>. Every host the
     /// suite builds that can reach the read route goes through this, so no
     /// test calls a model even on a machine with ANTHROPIC_API_KEY set.
@@ -118,7 +124,12 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("RateLimiting__Ready__PermitLimit", "1000000");
         Environment.SetEnvironmentVariable("RateLimiting__ReceiptReads__PermitLimit", "1000000");
 
-        _factory = WithReceiptReader(new WebApplicationFactory<Program>(), ReceiptReader);
+        _factory = WithReceiptReader(new WebApplicationFactory<Program>(), ReceiptReader)
+            .WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<TimeProvider>();
+                services.AddSingleton<TimeProvider>(Clock);
+            }));
 
         // Booting the host runs MigrateAsync() and DbSeeder for real, so the
         // migration and the seeder's UTC handling are exercised on every run
@@ -190,15 +201,16 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     public async Task ResetAsync()
     {
         ReceiptReader.Reset();
+        Clock.Reset();
 
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        // All four named rather than left to CASCADE: Expenses points at Bills
+        // All five named rather than left to CASCADE: Expenses points at Bills
         // and ReceiptPhotos at Expenses, so CASCADE would empty them anyway, but
         // a reset that only works because of a foreign key is one refactor away
         // from leaving rows behind.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"Bills\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\" RESTART IDENTITY CASCADE");
+            "TRUNCATE \"Bills\", \"BillSeries\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\" RESTART IDENTITY CASCADE");
     }
 
     /// <summary>

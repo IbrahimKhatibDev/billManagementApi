@@ -37,6 +37,21 @@ namespace BillsMinimalApi.Models
         /// </summary>
         public bool IsCardPayment { get; set; }
 
+        /// <summary>
+        /// The series this bill belongs to, or null for a one-off. See
+        /// <see cref="BillSeries"/>.
+        /// </summary>
+        public long? SeriesId { get; set; }
+
+        public BillSeries? Series { get; set; }
+
+        /// <summary>
+        /// Paid with a credit card. Its expense is Pending — spending on credit —
+        /// until it is marked paid on the Spending page. Never together with
+        /// <see cref="IsCardPayment"/>, which marks a bill that pays a card off.
+        /// </summary>
+        public bool ChargedToCard { get; set; }
+
         public int Version { get; set; }
 
         public DateTime CreateTime { get; set; }

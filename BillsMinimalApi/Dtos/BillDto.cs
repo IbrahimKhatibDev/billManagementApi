@@ -25,6 +25,17 @@ namespace BillsMinimalApi.Dtos
 
         public bool IsCardPayment { get; set; }
 
+        /// <summary>Paid with a credit card, so its expense stays Pending until
+        /// the card is paid. Never together with <see cref="IsCardPayment"/>.</summary>
+        public bool ChargedToCard { get; set; }
+
+        /// <summary>
+        /// How the bill repeats, or null. Reported on every read. Honoured on
+        /// POST, which starts a series with the bill; ignored on PUT, where
+        /// <c>PUT /{id}/repeat</c> is the way to change it.
+        /// </summary>
+        public BillRepeat? Repeat { get; set; }
+
         public int Version { get; set; }
     }
 }

@@ -46,6 +46,7 @@ namespace BillsMinimalApi.Endpoints
 
                 var filtered = db.Bills
                     .AsNoTracking()
+                    .Include(b => b.Series)
                     .ApplyFilters(query, today);
 
                 var totalCount = await filtered.CountAsync(cancellationToken);
@@ -109,13 +110,19 @@ namespace BillsMinimalApi.Endpoints
             // GET BY ID
             group.MapGet("/{id:long}", async (long id, AppDbContext db) =>
             {
-                var bill = await db.Bills.FindAsync(id);
+                var bill = await db.Bills
+                    .Include(b => b.Series)
+                    .SingleOrDefaultAsync(b => b.Id == id);
+
                 return bill is null ? Results.NotFound() : Results.Ok(BillMapper.ToDto(bill));
             });
 
             // POST
             group.MapPost("/", async (BillDto dto, AppDbContext db) =>
             {
+                if (dto.IsCardPayment && dto.ChargedToCard)
+                    return Results.BadRequest(BillMessages.BothCardFlags);
+
                 // ToNewEntity, not ToEntity: a client-supplied Id must never
                 // reach the identity column. See BillMapper for why.
                 var entity = BillMapper.ToNewEntity(dto);
@@ -136,7 +143,10 @@ namespace BillsMinimalApi.Endpoints
                 if (id != dto.Id)
                     return Results.BadRequest("ID mismatch");
 
-                var existing = await db.Bills.FindAsync(id);
+                if (dto.IsCardPayment && dto.ChargedToCard)
+                    return Results.BadRequest(BillMessages.BothCardFlags);
+
+                var existing = await db.Bills.Include(b => b.Series).SingleOrDefaultAsync(b => b.Id == id);
                 if (existing is null)
                     return Results.NotFound();
 
@@ -162,7 +172,7 @@ namespace BillsMinimalApi.Endpoints
                 }
                 catch (DbUpdateConcurrencyException)
                 {
-                    return Results.Conflict("The data has changed since your last read.");
+                    return Results.Conflict(BillMessages.Changed);
                 }
 
                 return Results.Ok(BillMapper.ToDto(existing));
