@@ -399,3 +399,35 @@ on their own machine; real files are never committed, pasted into chat, or scree
 - Pairing a transfer out of one account with the transfer into another.
 - Foreign currency: amounts are taken as CAD, and a separate USD column (RBC's USD$) is ignored.
 - Refund totals on Overview or Reports (spending is not shown there yet).
+
+## Addendum: as built
+
+Where the build and the spec differ, the build wins. Each difference:
+
+- **Refunds in the form.** The edit form has a **Refund** tick beside a positive total, not a
+  "Total (negative for a refund)" field that takes a minus sign. On a phone's number keypad a minus
+  sign is often missing, and a tick says what it means. It stores the same negative total.
+- **Where reading and sorting live.** `CsvTable`, `ImportValues`, `ImportText`, `LayoutGuess`,
+  `BankRowReader` and `ImportSorting` are in `BillsMinimalApi/Importing`, not in Contracts. Only
+  the API reads files and sorts rows; the Blazor app never does. They are unit tested from
+  `tests/BillsMinimalApi.UnitTests`, which references the API. Contracts keeps what both sides use:
+  the enums, the layout, the DTOs, the messages and the preview's tick rules.
+- **How enums are stored.** An account's kind and a bank row's outcome are stored as their names, as
+  categories and repeat units are. On the wire they are numbers.
+- **Two imports of one file at once.** They answer 200 and 200, not 200 and 409. The import takes
+  the per-user advisory lock that catch-up takes, so the second waits for the first. It then finds
+  every row's fingerprint stored and answers "Nothing new to import". Nothing is saved twice. A
+  fingerprint clash at the unique index still answers 409 `Changed`, as the backstop.
+- **What a layout stores.** It stores no separator and no number of lines to skip, because both are
+  found again each time a file is read. It does store the signature, the header flag, the column
+  count, each column's role, the date order and the sign of money out.
+- **More messages.** `BadName`, `BadKind` and `BadRows` were added for requests the screens would
+  never send.
+- **Rename also changes the kind.** The rename form changes the kind too, so an account added as
+  the wrong kind can be fixed.
+- **What a bank row points at.** A row that paid a bill points at the bill only, not at the bill's
+  expense. The bill's spending follows the bill, as it always has.
+- **The file name.** It is never sent: the web app names every file `statement.csv`.
+- **Read again keeps your edits.** After a refusal, reading the file again keeps the store names and
+  categories you set on rows that come back.
+- **Lines with another number of fields.** The table's width is the field count of the longest run of consecutive lines with the same count, of at least two fields. The table starts at the first line of that width; lines above it are ignored. A later line with another count, such as a footer or a line cut short, is set aside and listed under "Couldn't read" by its line number, and the rest of the file is still read. The owner chose this during the build, because reading only the last run of equal-width lines dropped rows.

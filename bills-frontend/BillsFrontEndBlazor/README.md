@@ -401,6 +401,32 @@ whose token comes from `HttpContext.User`.
 
 ![The Spending page on a desktop](../../docs/screenshots/spending.png)
 
+**Import** sits beside **Scan receipt**, with **Add expense** under both on a
+phone. It opens `ImportSheet`, full screen on a phone and a centred dialog on a
+desktop, in three steps:
+
+- **From and File** — a select of your bank accounts ending in **+ New
+  account…**, which adds one in place (a name, and Chequing or Credit card). The
+  **⋯** beside it renames or deletes the chosen account; deleting asks first and
+  keeps the expenses it imported. Choosing a `.csv` reads it at once. The file
+  is sent to the API as `statement.csv`, whatever its own name.
+- **Is this right?** — shown when an account's file has a shape it has not
+  confirmed: the first five rows as read, each column with its first value and
+  a role, the date order, and for one amount column which way money out is
+  signed. Each change reads the file again.
+- **Preview** — New, Already recorded and Left out as groups with counts, and
+  a ticked total for New and Already recorded, New open. A row's tick follows
+  the rules in `ImportPreviewRow`; in New the store name is an `InlineEdit` and
+  the category a `CategoryPicker`. **Import {n}** stays in view at the foot of
+  the sheet.
+
+After Import the sheet closes, a toast says what happened ("Imported 3 · joined
+2 · 1 bill paid"), and the page reloads. A refusal shows the API's own sentence
+in the sheet, which stays open, with **Read again** when something changed.
+
+A refund is an expense with a negative total. The form's **Refund** tick stores
+it that way, and the list shows it as **−$42.99** with a *refund* tag.
+
 #### Phone first
 
 The Spending page's base CSS is the 390px layout, and it widens with `min-width`

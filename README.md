@@ -176,6 +176,29 @@ Pending means a purchase that is still on a card. It counts in the month's
 total all the same, because the money is spent. The Pending figure covers every
 month, since what you still owe on your cards does not reset on the 1st.
 
+**Import** brings a month in from your bank's CSV export — RBC, TD, Scotiabank,
+BMO, CIBC and others that export a CSV. Pick the account it came from (add your
+chequing account and each card once), choose the file, and the first time an
+account's file has a new shape you confirm its columns: which is the date, the
+description and the amount, and which way round the dates are. After that, files
+with the same header go straight to a preview in three groups:
+
+- **New** — purchases to add, with a store name and a category you can change
+  where they sit. A name you correct is remembered for that store next time, and
+  a store you have recorded before lends its category.
+- **Already recorded** — a charge you already entered is joined to its bank row
+  rather than added twice, and a row that pays one of your unpaid bills marks
+  the bill paid.
+- **Left out** — pay and other money in, transfers, card payments and cash
+  withdrawals. Tick one to add it after all.
+
+Nothing is saved until **Import**, and a file that overlaps one you imported
+before only brings in what is new. Rows from a card arrive pending; a refund is
+kept as a refund and shows as −$42.99 with a *refund* tag, lowering the month's
+total. The file itself is not kept.
+
+<img src="docs/screenshots/import-preview-phone.png" width="300" alt="The import preview on a phone: a made-up chequing file sorted into New, Already recorded and Left out">
+
 The search box reaches item names as well as stores, and looks across every
 month rather than the one on screen, so while you are searching the month
 switcher, the figures and the category ranking are hidden.
@@ -307,24 +330,26 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-907 tests in two projects, split by what they need to run:
+1176 tests in two projects, split by what they need to run:
 
-**340 integration tests** covering the full API surface — CRUD, optimistic
+**399 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
 report aggregates, the expense routes, receipt photos and their four-photo cap, reading a receipt through a stand-in for the model, the per-user read limit, changing the date of an expense a bill
 recorded, the rules that turn a paid bill into spending, the backfill that does the same for bills paid before the ledger
-existed, the health probes, the correlation-ID header, CORS, the rate limiter
+existed, bank accounts and importing a bank file — reading, sorting, joining, paying bills, refunds, overlaps
+and two imports at once — the health probes, the correlation-ID header, CORS, the rate limiter
 and the account lockout, and the auth rules: registration and login, 401
 without a token, and one user getting **404** rather than 403 on another user's
 bill for GET, PUT and DELETE alike. 403 would confirm the bill exists, which is a
 thing user B should not be able to learn.
 
-**567 unit tests** over the arithmetic underneath it: the report date presets,
+**777 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
-ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, the request sent to the model, and the geometry behind every chart — bar heights,
+ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, the request sent to the model, reading bank CSV files — encodings, separators, dates, money, columns and
+the sample exports of five banks — and the rules that sort their rows, and the geometry behind every chart — bar heights,
 the timeline's "now" marker, which month labels survive a crowded axis. These
 are the parts an integration test cannot see, and the parts that fail silently:
 a bar drawn past its baseline looks like a rendering quirk rather than a bug.
