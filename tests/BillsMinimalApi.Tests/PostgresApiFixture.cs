@@ -81,6 +81,12 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     public TestClock Clock { get; } = new();
 
     /// <summary>
+    /// Warnings and errors the API logged, for tests that must see a failure
+    /// the response hides. Cleared by <see cref="ResetAsync"/>.
+    /// </summary>
+    public CapturedLogs Logs { get; } = new();
+
+    /// <summary>
     /// A host whose receipt reader is <paramref name="reader"/>. Every host the
     /// suite builds that can reach the read route goes through this, so no
     /// test calls a model even on a machine with ANTHROPIC_API_KEY set.
@@ -125,11 +131,15 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("RateLimiting__ReceiptReads__PermitLimit", "1000000");
 
         _factory = WithReceiptReader(new WebApplicationFactory<Program>(), ReceiptReader)
-            .WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            .WithWebHostBuilder(builder =>
             {
-                services.RemoveAll<TimeProvider>();
-                services.AddSingleton<TimeProvider>(Clock);
-            }));
+                builder.ConfigureTestServices(services =>
+                {
+                    services.RemoveAll<TimeProvider>();
+                    services.AddSingleton<TimeProvider>(Clock);
+                    Logs.CaptureFrom(services);
+                });
+            });
 
         // Booting the host runs MigrateAsync() and DbSeeder for real, so the
         // migration and the seeder's UTC handling are exercised on every run
@@ -202,6 +212,7 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     {
         ReceiptReader.Reset();
         Clock.Reset();
+        Logs.Clear();
 
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

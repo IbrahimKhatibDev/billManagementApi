@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Dtos;
+using BillsMinimalApi.Repeating;
 
 namespace BillsMinimalApi.Tests;
 
@@ -105,6 +106,10 @@ public sealed class CatchUpTests(PostgresApiFixture fixture) : ApiTestBase(fixtu
         var paid = await GetAsync(bill.Id);
         paid.Paid = false;
         (await Client.PutAsJsonAsync($"{Routes.Bills}/{bill.Id}", paid)).EnsureSuccessStatusCode();
+
+        // A later day, so catch-up really runs again: AutoPaidThrough (18th) is
+        // before today, and only its guard keeps the bill unpaid.
+        Fixture.Clock.Set(D(2026, 12, 19));
         await ReadAsync();
 
         Assert.False((await Fixture.ReadEntityAsync(bill.Id))!.Paid);
@@ -235,6 +240,11 @@ public sealed class CatchUpTests(PostgresApiFixture fixture) : ApiTestBase(fixtu
 
         Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
         Assert.Equal(4, (await Fixture.ReadSeriesBillsAsync(await SeriesIdOfAsync(first.Id))).Count);
+
+        // Without the lock the losers fail on the unique index or the series
+        // token, are logged, and still answer 200 — so the count alone cannot
+        // tell. Nothing logged means every catch-up ran cleanly, one at a time.
+        Assert.Empty(Fixture.Logs.From<CatchUpFilter>());
     }
 
     [Fact]
@@ -307,5 +317,47 @@ public sealed class CatchUpTests(PostgresApiFixture fixture) : ApiTestBase(fixtu
             $"SELECT \"Stopped\" AS \"Value\" FROM \"BillSeries\" WHERE \"Id\" = {seriesId}");
         Assert.True(stopped);
         Assert.Empty(await Fixture.ReadSeriesBillsAsync(seriesId));
+    }
+
+    [Fact]
+    public async Task A_bill_open_before_it_paid_itself_cannot_be_saved_over()
+    {
+        Fixture.Clock.Set(D(2026, 12, 10));
+        var bill = await Fixture.CreateRepeatingBillAsync("Internet", D(2026, 12, 15), paysItself: true);
+        var stale = await GetAsync(bill.Id);
+
+        Fixture.Clock.Set(D(2026, 12, 16));
+        await ReadAsync();
+
+        stale.Paid = false;
+        var response = await Client.PutAsJsonAsync($"{Routes.Bills}/{bill.Id}", stale);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(BillMessages.Changed, await response.Content.ReadFromJsonAsync<string>());
+        Assert.True((await Fixture.ReadEntityAsync(bill.Id))!.Paid);
+    }
+
+    [Fact]
+    public async Task A_read_still_answers_when_catch_up_fails()
+    {
+        // The year after 9999 does not exist, so building the bill after
+        // 10 December 9999 throws inside catch-up; the schema's checks leave no
+        // gentler way to fail it. Creating the bill needs its next date to
+        // exist, so it is made a month earlier and the clock moved on.
+        Fixture.Clock.Set(new DateTime(9999, 11, 20, 0, 0, 0, DateTimeKind.Utc));
+        var bill = await Fixture.CreateRepeatingBillAsync("Zebra Holdings", new DateTime(9999, 11, 10, 0, 0, 0, DateTimeKind.Utc));
+
+        Fixture.Clock.Set(new DateTime(9999, 12, 20, 0, 0, 0, DateTimeKind.Utc));
+        var response = await Client.GetAsync(Routes.Bills);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains($"\"id\":{bill.Id}", await response.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+
+        var logged = Assert.Single(Fixture.Logs.From<CatchUpFilter>());
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Error, logged.Level);
+        Assert.Equal("Catching up repeating bills failed; answering the read without it.", logged.Message);
+        Assert.DoesNotContain(Fixture.Logs.All(), e =>
+            e.Message.Contains("Zebra", StringComparison.OrdinalIgnoreCase)
+            || e.Exception?.Message.Contains("Zebra", StringComparison.OrdinalIgnoreCase) == true);
     }
 }

@@ -79,31 +79,31 @@ public static class RepeatingBills
         // replays it from the top — hence the clear at the start of each try.
         var strategy = db.Database.CreateExecutionStrategy();
 
-        await strategy.ExecuteAsync(async () =>
+        await strategy.ExecuteAsync(async ct =>
         {
             db.ChangeTracker.Clear();
 
-            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
             // One catch-up per user at a time. The dashboard sends several reads
             // at once: the first does the work, and the rest wait here and then
             // find nothing left. Released when the transaction ends.
             await db.Database.ExecuteSqlAsync(
                 $"SELECT pg_advisory_xact_lock(hashtext({ownerId}))",
-                cancellationToken);
+                ct);
 
             var due = await db.BillSeries
                 .Where(NeedsCatchUp(today))
-                .ToListAsync(cancellationToken);
+                .ToListAsync(ct);
 
             foreach (var series in due)
             {
-                await CatchUpSeriesAsync(db, series, today, cancellationToken);
+                await CatchUpSeriesAsync(db, series, today, ct);
             }
 
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-        });
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+        }, cancellationToken);
 
         db.ChangeTracker.Clear();
     }
