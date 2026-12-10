@@ -1002,12 +1002,18 @@ namespace BillsFrontEndBlazor.Pages
             {
                 if (choice.ChargedToCard != bill.ChargedToCard)
                 {
+                    // The list's own bill is what gets sent, so a refused write
+                    // puts the flag back: the reload below cannot be relied on
+                    // to, because it fails too when the API is unreachable, and
+                    // the next inline edit of the row would save the flag.
+                    var chargedToCard = bill.ChargedToCard;
                     bill.ChargedToCard = choice.ChargedToCard;
 
                     var flagged = await BillService.UpdateBillAsync(bill);
 
                     if (!flagged.Success)
                     {
+                        bill.ChargedToCard = chargedToCard;
                         Toasts.ShowError(flagged.ToMessage("update"));
                         return;
                     }

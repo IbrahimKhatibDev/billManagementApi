@@ -152,6 +152,9 @@ namespace BillsMinimalApi.Endpoints
                     if (RepeatSchedule.IsTooOld(entity.DueDate, today))
                         return Results.BadRequest(BillMessages.TooOld);
 
+                    if (!schedule.CanFollow(entity.DueDate))
+                        return Results.BadRequest(BillMessages.TooFarAhead);
+
                     // The navigation, not SeriesId: neither row has an id yet,
                     // and EF fills the key in when both are saved.
                     entity.Series = RepeatingBills.Start(entity, schedule, repeat.PaysItself, today);
@@ -198,13 +201,16 @@ namespace BillsMinimalApi.Endpoints
                     if (RepeatSchedule.IsTooOld(existing.DueDate, UtcDateTime.TodayFrom(time)))
                         return Results.BadRequest(BillMessages.TooOld);
 
+                    if (!series.Schedule().CanFollow(existing.DueDate))
+                        return Results.BadRequest(BillMessages.TooFarAhead);
+
                     series.LastDueDate = existing.DueDate;
                     series.AnchorDay = existing.DueDate.Day;
                 }
 
                 // Optimistic concurrency. EF builds the UPDATE's WHERE clause
-                // from the *original* value of the concurrency token, and
-                // FindAsync just loaded it microseconds ago — so assigning
+                // from the *original* value of the concurrency token, and the
+                // load above read it microseconds ago — so assigning
                 // existing.Version alone can never conflict. Overwriting
                 // OriginalValue with what the client believed the version to be
                 // is what makes the check real.
@@ -280,6 +286,11 @@ namespace BillsMinimalApi.Endpoints
                     if (request.Version != series.Version)
                         return Results.Conflict(BillMessages.Changed);
 
+                    // The new schedule has to have a date after where the series
+                    // has reached.
+                    if (!schedule.CanFollow(series.LastDueDate))
+                        return Results.BadRequest(BillMessages.TooFarAhead);
+
                     // EF checks the loaded version in the UPDATE's WHERE, which
                     // catches a change that lands between this read and the save.
                     series.Version++;
@@ -289,6 +300,9 @@ namespace BillsMinimalApi.Endpoints
                 {
                     if (RepeatSchedule.IsTooOld(bill.DueDate, today))
                         return Results.BadRequest(BillMessages.TooOld);
+
+                    if (!schedule.CanFollow(bill.DueDate))
+                        return Results.BadRequest(BillMessages.TooFarAhead);
 
                     bill.Series = RepeatingBills.Start(bill, schedule, request.PaysItself, today);
                     bill.Version++;

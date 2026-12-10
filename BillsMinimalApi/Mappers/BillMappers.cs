@@ -24,19 +24,32 @@ public static class BillMapper
     /// <summary>
     /// How a bill repeats, or null when it is in no series or its series has
     /// stopped. Needs the series loaded — every read that maps a bill includes
-    /// it.
+    /// it. Never throws: one row that could not be mapped would break every read
+    /// of the bills.
     /// </summary>
-    public static BillRepeat? ToRepeat(BillSeries? series) =>
-        series is null || series.Stopped
-            ? null
-            : new BillRepeat
-            {
-                Unit = series.Unit,
-                Every = series.Every,
-                PaysItself = series.PaysItself,
-                NextDueDate = series.Schedule().After(series.LastDueDate, series.AnchorDay),
-                Version = series.Version,
-            };
+    public static BillRepeat? ToRepeat(BillSeries? series)
+    {
+        if (series is null || series.Stopped)
+        {
+            return null;
+        }
+
+        var schedule = series.Schedule();
+
+        return new BillRepeat
+        {
+            Unit = series.Unit,
+            Every = series.Every,
+            PaysItself = series.PaysItself,
+
+            // The routes refuse any schedule that reaches past 31 December 9999,
+            // so the fallback only guards against a row written some other way.
+            NextDueDate = schedule.CanFollow(series.LastDueDate)
+                ? schedule.After(series.LastDueDate, series.AnchorDay)
+                : DateTime.SpecifyKind(DateTime.MaxValue.Date, DateTimeKind.Utc),
+            Version = series.Version,
+        };
+    }
 
     /// <summary>
     /// Maps a DTO onto a brand-new entity, deliberately ignoring

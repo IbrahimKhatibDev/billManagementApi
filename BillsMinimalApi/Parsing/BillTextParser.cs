@@ -86,9 +86,10 @@ public static partial class BillTextParser
     [GeneratedRegex(@"^(?<day>\d{1,2})(?i:st|nd|rd|th)?\s+(?<name>[A-Za-z]+)\.?,?(?:\s+(?<year>\d{2}|\d{4}))?$")]
     private static partial Regex DayFirstPattern();
 
-    // A schedule at the very end of what follows the amount. Each phrase is
-    // spelled out rather than built from parts, and "every other year" — not a
-    // schedule this app offers — is refused in ReadSchedule rather than half-read.
+    // A schedule at the very end of what follows the amount. The one-word
+    // phrases are spelled out and the "every ..." ones are built from parts, and
+    // "every other year" — not a schedule this app offers — is refused in
+    // ReadSchedule rather than half-read.
     [GeneratedRegex(
         @"(?:^|\s)(?:(?<word>weekly|biweekly|fortnightly|monthly|quarterly|yearly|annually)|every\s+(?<other>other\s+)?(?<unit>week|month|year)|every\s+(?<n>\d{1,2})\s+(?<units>weeks?|months?))[\s.,;:\-]*$",
         RegexOptions.IgnoreCase)]

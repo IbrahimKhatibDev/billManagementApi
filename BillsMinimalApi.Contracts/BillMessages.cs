@@ -14,6 +14,10 @@ public static class BillMessages
 
     public const string TooOld = "A repeating bill can't go back more than a year.";
 
+    /// <summary>The series' next date would fall after 31 December 9999, the
+    /// last day a date can hold.</summary>
+    public const string TooFarAhead = "A repeating bill can't be due that far ahead.";
+
     public const string BothCardFlags = "A credit card payment can't also be charged to a card.";
 
     public const string DateTaken = "This series already has a bill on that date.";

@@ -9,7 +9,9 @@ namespace BillsMinimalApi.Repeating;
 
 /// <summary>
 /// How a bill series starts, changes and — through catch-up — makes its bills.
-/// The two rules here are pure, so they are unit tested; the routes apply them.
+/// <see cref="Start"/> and <see cref="Change"/> are pure rules, so they are unit
+/// tested and the routes apply them; <see cref="CatchUpAsync"/> is the one part
+/// that works through the database.
 /// </summary>
 public static class RepeatingBills
 {
@@ -58,7 +60,9 @@ public static class RepeatingBills
     /// Brings every series of <paramref name="ownerId"/> up to date for
     /// <paramref name="today"/>: autopay first, then every bill whose date has
     /// come and the next one after today. Saves its own work, in one
-    /// transaction under a per-user lock, and leaves the change tracker empty.
+    /// transaction under a per-user lock. When it succeeds it leaves the change
+    /// tracker empty; when it throws, the tracker still holds what it was
+    /// working on.
     /// </summary>
     public static async Task CatchUpAsync(
         AppDbContext db,

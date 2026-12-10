@@ -64,6 +64,26 @@ public sealed record RepeatSchedule(RepeatUnit Unit, int Every)
     }
 
     /// <summary>
+    /// Whether <see cref="After"/> has an answer for <paramref name="due"/>: the
+    /// date after it must not fall past 31 December 9999, which a date cannot
+    /// hold. Worked out from the numbers rather than by trying, so nothing is
+    /// thrown and caught. The anchor day does not matter — a month is built from
+    /// its 1st and clamped, so it exists whenever the month does.
+    /// </summary>
+    public bool CanFollow(DateTime due)
+    {
+        if (Unit == RepeatUnit.Week)
+        {
+            return due.Date <= DateTime.MaxValue.Date.AddDays(-7 * Every);
+        }
+
+        var monthIndex = due.Year * 12 + (due.Month - 1);
+        var lastMonthIndex = DateTime.MaxValue.Year * 12 + (DateTime.MaxValue.Month - 1);
+
+        return monthIndex + Every <= lastMonthIndex;
+    }
+
+    /// <summary>
     /// The dates a catch-up makes bills for, when the series has reached
     /// <paramref name="lastDueDate"/>: the next date for as long as the one
     /// before it is on or before <paramref name="today"/> — every date that has

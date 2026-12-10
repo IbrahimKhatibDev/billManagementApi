@@ -105,6 +105,86 @@ public sealed class RepeatRoutesTests(PostgresApiFixture fixture) : ApiTestBase(
         Assert.Equal(HttpStatusCode.Created, justInTime.StatusCode);
     }
 
+    // A series whose next date would fall after 31 December 9999 cannot be
+    // mapped, and a stored row that cannot be mapped breaks every read of the
+    // bills. So each route refuses one before it saves anything.
+
+    [Fact]
+    public async Task Posting_a_series_whose_next_date_cannot_exist_is_refused()
+    {
+        Fixture.Clock.Set(Today);
+
+        var response = await Client.PostAsJsonAsync(Routes.Bills, new BillDto
+        {
+            PayeeName = "Rent",
+            DueDate = D(9999, 12, 10),
+            PaymentDue = 1850m,
+            Repeat = new BillRepeat { Unit = RepeatUnit.Month, Every = 1 },
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(BillMessages.TooFarAhead, await response.Content.ReadFromJsonAsync<string>());
+        Assert.Equal(0, await Fixture.QueryScalarAsync<int>("SELECT COUNT(*)::int AS \"Value\" FROM \"Bills\""));
+        Assert.Equal(HttpStatusCode.OK, (await Client.GetAsync(Routes.Bills)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Making_a_bill_repeat_when_its_next_date_cannot_exist_is_refused()
+    {
+        Fixture.Clock.Set(Today);
+        var plain = await Fixture.CreateBillAsync("Rent", dueDate: D(9999, 12, 10));
+
+        var response = await PutRepeatAsync(plain.Id, RepeatUnit.Month, 1);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(BillMessages.TooFarAhead, await response.Content.ReadFromJsonAsync<string>());
+        Assert.Equal(0, await Fixture.QueryScalarAsync<int>("SELECT COUNT(*)::int AS \"Value\" FROM \"BillSeries\""));
+        Assert.Null((await GetAsync(plain.Id)).Repeat);
+        Assert.Equal(HttpStatusCode.OK, (await Client.GetAsync(Routes.Bills)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Changing_a_running_series_to_one_whose_next_date_cannot_exist_is_refused()
+    {
+        Fixture.Clock.Set(Today);
+        var bill = await Fixture.CreateRepeatingBillAsync("Rent", D(9999, 6, 10), unit: RepeatUnit.Month, every: 1);
+
+        // From June, every 12 months would land in June 10000.
+        var response = await PutRepeatAsync(bill.Id, RepeatUnit.Month, 12, version: bill.Repeat!.Version);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(BillMessages.TooFarAhead, await response.Content.ReadFromJsonAsync<string>());
+
+        var after = await GetAsync(bill.Id);
+        Assert.Equal(1, after.Repeat!.Every);
+        Assert.Equal(bill.Repeat.Version, after.Repeat.Version);
+        Assert.Equal(HttpStatusCode.OK, (await Client.GetAsync(Routes.Bills)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Moving_the_latest_bill_to_a_date_whose_next_cannot_exist_is_refused()
+    {
+        Fixture.Clock.Set(Today);
+        var bill = await Fixture.CreateRepeatingBillAsync("Rent", D(2027, 1, 1));
+        var before = await Fixture.ReadSeriesOfAsync(bill.Id);
+
+        bill.DueDate = D(9999, 12, 10);
+        var response = await Client.PutAsJsonAsync($"{Routes.Bills}/{bill.Id}", bill);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(BillMessages.TooFarAhead, await response.Content.ReadFromJsonAsync<string>());
+
+        var stored = (await Fixture.ReadEntityAsync(bill.Id))!;
+        Assert.Equal(D(2027, 1, 1), stored.DueDate);
+        Assert.Equal(bill.Version, stored.Version);
+
+        var series = await Fixture.ReadSeriesOfAsync(bill.Id);
+        Assert.Equal(D(2027, 1, 1), series.LastDueDate);
+        Assert.Equal(before.AnchorDay, series.AnchorDay);
+        Assert.Equal(before.Version, series.Version);
+        Assert.Equal(HttpStatusCode.OK, (await Client.GetAsync(Routes.Bills)).StatusCode);
+    }
+
     [Fact]
     public async Task Putting_a_schedule_on_a_bill_starts_a_series()
     {

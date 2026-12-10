@@ -137,4 +137,31 @@ public sealed class RepeatScheduleTests
 
         Assert.InRange(dates.Count, 52, 54);
     }
+
+    [Theory]
+    [InlineData(RepeatUnit.Month, 1, 9999, 11, 10, true)]
+    [InlineData(RepeatUnit.Month, 1, 9999, 12, 10, false)]
+    [InlineData(RepeatUnit.Month, 1, 9999, 12, 31, false)]
+    [InlineData(RepeatUnit.Month, 12, 9999, 1, 1, false)]
+    [InlineData(RepeatUnit.Month, 12, 9999, 12, 31, false)]
+    [InlineData(RepeatUnit.Month, 12, 9998, 12, 31, true)]
+    [InlineData(RepeatUnit.Month, 3, 9999, 9, 30, true)]
+    [InlineData(RepeatUnit.Month, 3, 9999, 10, 1, false)]
+    [InlineData(RepeatUnit.Week, 1, 9999, 12, 24, true)]
+    [InlineData(RepeatUnit.Week, 1, 9999, 12, 25, false)]
+    [InlineData(RepeatUnit.Week, 4, 9999, 12, 3, true)]
+    [InlineData(RepeatUnit.Week, 4, 9999, 12, 4, false)]
+    [InlineData(RepeatUnit.Month, 1, 2026, 12, 10, true)]
+    [InlineData(RepeatUnit.Week, 2, 2026, 12, 10, true)]
+    public void CanFollow_says_whether_the_next_date_exists(
+        RepeatUnit unit, int every, int year, int month, int day, bool expected) =>
+        Assert.Equal(expected, new RepeatSchedule(unit, every).CanFollow(D(year, month, day)));
+
+    [Fact]
+    public void CanFollow_agrees_with_After_at_the_end_of_time()
+    {
+        // The last date that can still be followed gives the last day there is.
+        Assert.Equal(D(9999, 12, 31), new RepeatSchedule(RepeatUnit.Week, 1).After(D(9999, 12, 24), 24));
+        Assert.Equal(D(9999, 12, 31), Monthly.After(D(9999, 11, 10), 31));
+    }
 }
