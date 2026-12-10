@@ -64,6 +64,31 @@ public sealed class ImportLayoutTests
         Assert.False(layout.Fits(3));
     }
 
+    public static TheoryData<string, Action<ImportLayout>> LayoutsThatDoNotFit() => new()
+    {
+        { "an undefined date order", l => l.DateOrder = (DateOrder)99 },
+        { "no description columns list", l => l.DescriptionColumns = null! },
+        { "a date column past the end", l => l.DateColumn = 3 },
+        { "a negative date column", l => l.DateColumn = -1 },
+        { "a description column past the end", l => l.DescriptionColumns = new List<int> { 3 } },
+        { "a negative description column", l => l.DescriptionColumns = new List<int> { -1 } },
+        { "an amount column past the end", l => l.AmountColumn = 3 },
+        { "no amount and no pair", l => l.AmountColumn = null },
+        { "half a pair: money out only", l => { l.AmountColumn = null; l.MoneyOutColumn = 2; } },
+        { "half a pair: money in only", l => { l.AmountColumn = null; l.MoneyInColumn = 2; } },
+        { "the date sharing a description column", l => l.DescriptionColumns = new List<int> { 0, 1 } },
+    };
+
+    [Theory]
+    [MemberData(nameof(LayoutsThatDoNotFit))]
+    public void A_layout_that_is_not_whole_or_not_in_range_does_not_fit(string why, Action<ImportLayout> spoil)
+    {
+        var layout = Single();
+        spoil(layout);
+
+        Assert.False(layout.Fits(3), why);
+    }
+
     [Fact]
     public void Each_column_has_its_role()
     {

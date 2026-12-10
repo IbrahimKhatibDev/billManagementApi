@@ -173,8 +173,16 @@ public static class ImportText
     }
 
     /// <summary>
-    /// SHA-256, as lowercase hex, of
-    /// <c>{date:yyyy-MM-dd}|{amount:0.00}|{normalized description}|{occurrence}</c>
+    /// What makes two rows the same row: <c>{date:yyyy-MM-dd}|{amount:0.00}|{normalized
+    /// description}</c> in the invariant culture. The occurrence counts rows with
+    /// the same key; the fingerprint is made from key and occurrence, so the
+    /// format lives here only.
+    /// </summary>
+    public static string RowKey(DateTime date, decimal amount, string description) =>
+        string.Create(CultureInfo.InvariantCulture, $"{date:yyyy-MM-dd}|{amount:0.00}|{Normalize(description)}");
+
+    /// <summary>
+    /// SHA-256, as lowercase hex, of <c>{<see cref="RowKey"/>}|{occurrence}</c>
     /// in the invariant culture. Unique per account, so a row already imported
     /// is known in any later file that covers its day.
     /// </summary>
@@ -182,7 +190,7 @@ public static class ImportText
     {
         var text = string.Create(
             CultureInfo.InvariantCulture,
-            $"{date:yyyy-MM-dd}|{amount:0.00}|{Normalize(description)}|{occurrence}");
+            $"{RowKey(date, amount, description)}|{occurrence}");
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }

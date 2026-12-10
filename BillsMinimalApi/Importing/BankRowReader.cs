@@ -39,9 +39,7 @@ public static class BankRowReader
                 continue;
             }
 
-            var same = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{date:yyyy-MM-dd}|{amount:0.00}|{ImportText.Normalize(description)}");
+            var same = ImportText.RowKey(date, amount, description);
 
             var occurrence = seen[same] = seen.GetValueOrDefault(same) + 1;
 
