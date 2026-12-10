@@ -53,10 +53,11 @@
         </div>
     }
 
-    @* The page's two verbs, side by side. Scan receipt is a label around a
-       file input, so tapping it opens the phone's own chooser — Take Photo or
-       Photo Library — with no script of ours. What is chosen goes to the scan
-       sheet at the foot of this file. *@
+    @* The page's three verbs: Scan receipt and Import side by side, Add expense
+       under them on a phone. Scan receipt is a label around a file input, so
+       tapping it opens the phone's own chooser — Take Photo or Photo Library —
+       with no script of ours. What is chosen goes to the scan sheet at the foot
+       of this file; Import opens the import sheet there. *@
     <div class="actions">
         <label class="add scan">
             <Icon Name="camera" Size="16" Class="me-1" />
@@ -64,6 +65,11 @@
             <InputFile @key="_scanInputKey" class="visually-hidden" accept="image/*" multiple
                        OnChange="OnScanFilesChosenAsync" />
         </label>
+
+        <button type="button" class="add" @onclick="OpenImport">
+            <Icon Name="bank" Size="16" Class="me-1" />
+            Import
+        </button>
 
         <button type="button" class="add" @onclick="OpenNew">
             <Icon Name="plus" Size="16" Class="me-1" />
@@ -218,6 +224,13 @@
 @* Always here, and renders nothing until it holds a photo. Outside .spending
    for the reason the other dialogs are. *@
 <ReceiptScanSheet @ref="_scanSheet" OnScanned="@OpenScanned" />
+
+@* Rendered only while open, so each Import starts at the account picker.
+   Outside .spending for the reason the other dialogs are. *@
+@if (_isImporting)
+{
+    <ImportSheet OnImported="@OnImportedAsync" OnClose="@CloseImport" />
+}
 
 @* The Bills page's bulk-delete dialog, about expenses. Guarded on the count as
    well, for the reason given there. *@

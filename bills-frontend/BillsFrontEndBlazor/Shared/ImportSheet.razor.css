@@ -1,0 +1,326 @@
+/* Phone first, like ReceiptScanSheet: on a phone the dialog is the whole
+   screen, so these rules are that layout. */
+.modal-body {
+    container-type: inline-size;
+}
+
+/* Thumb-sized controls, as everywhere in the app. */
+.form-select,
+.form-control,
+.modal-footer .btn,
+.panel .btn {
+    min-height: 2.75rem;
+}
+
+.modal-header .btn-close {
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+}
+
+.from {
+    display: flex;
+    gap: .5rem;
+}
+
+.from .form-select {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* The ⋯ beside the account: a 44px square, drawn like ReceiptScanSheet's
+   remove button. */
+.more {
+    align-items: center;
+    background: none;
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text);
+    cursor: pointer;
+    display: inline-flex;
+    flex: 0 0 2.75rem;
+    height: 2.75rem;
+    justify-content: center;
+}
+
+.more:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.more:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+/* New account, Rename, Delete: an outlined box under the select. */
+.panel {
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    margin-top: .75rem;
+    padding: .75rem;
+}
+
+.panel .form-label {
+    margin-bottom: 0;
+}
+
+.menu,
+.buttons {
+    display: flex;
+    flex-direction: row;
+    gap: .5rem;
+}
+
+.menu .btn,
+.buttons .btn {
+    flex: 1 1 0;
+}
+
+/* A label around a hidden file input, drawn like ReceiptScanSheet's Add
+   another photo. */
+.file {
+    align-items: center;
+    border: var(--border-width) dashed var(--border);
+    border-radius: var(--radius);
+    color: var(--accent-text);
+    cursor: pointer;
+    display: flex;
+    justify-content: center;
+    margin-top: 1rem;
+    min-height: 2.75rem;
+    width: 100%;
+}
+
+.file:focus-within {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.file.is-disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+.hint,
+.status,
+.lede {
+    color: var(--muted);
+    font-size: .82rem;
+    margin: .75rem 0 0;
+}
+
+.lede {
+    margin-top: 0;
+}
+
+.status {
+    align-items: center;
+    color: var(--text);
+    display: flex;
+    font-size: 1rem;
+}
+
+.problem {
+    color: var(--late);
+    font-size: .88rem;
+    margin: .75rem 0 0;
+}
+
+/* The confirm step's first rows. */
+.sample {
+    border-collapse: collapse;
+    font-size: .85rem;
+    margin-top: .75rem;
+    width: 100%;
+}
+
+.sample th {
+    color: var(--muted);
+    font-weight: 500;
+    text-align: left;
+}
+
+.sample th,
+.sample td {
+    border-bottom: var(--border-width) solid var(--border);
+    padding: .35rem .25rem;
+    vertical-align: top;
+}
+
+.sample .when {
+    white-space: nowrap;
+}
+
+.sample .desc {
+    overflow-wrap: anywhere;
+}
+
+.num {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.section {
+    color: var(--text);
+    font-size: .9rem;
+    font-weight: 600;
+    margin: 1.25rem 0 .5rem;
+}
+
+/* Each column: its header and first value on the left, its role on the right. */
+.columns {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    list-style: none;
+    margin: 0 0 1rem;
+    padding: 0;
+}
+
+.columns li {
+    align-items: center;
+    display: grid;
+    gap: .5rem;
+    grid-template-columns: minmax(0, 1fr) 9.5rem;
+}
+
+.column-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.column-name {
+    color: var(--text);
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+
+.column-sample {
+    color: var(--muted);
+    font-size: .8rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The preview. */
+.heading {
+    color: var(--text);
+    font-weight: 600;
+    margin: 0;
+}
+
+/* A group is a card, as on the Bills page; New starts open. */
+.group {
+    background: var(--surface);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    margin-top: .75rem;
+    padding: 0 .75rem;
+}
+
+.group summary {
+    align-items: center;
+    cursor: pointer;
+    display: flex;
+    gap: .6rem;
+    min-height: 2.75rem;
+}
+
+.title {
+    color: var(--text);
+    font-size: .95rem;
+    font-weight: 600;
+}
+
+.count {
+    color: var(--muted);
+    font-size: .82rem;
+}
+
+.sum {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    margin-left: auto;
+}
+
+.rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+/* Two lines a row: the tick, the name and the amount; under them the date,
+   the category and the reason. */
+.rows li {
+    align-items: center;
+    border-top: var(--border-width) solid var(--border);
+    column-gap: .5rem;
+    display: grid;
+    grid-template-areas:
+        "tick name amount"
+        "tick meta meta";
+    grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+    padding: .4rem 0;
+}
+
+/* The checkbox is small to look at and 44px to hit. */
+.tick {
+    align-items: center;
+    cursor: pointer;
+    display: flex;
+    grid-area: tick;
+    height: 2.75rem;
+    justify-content: center;
+    margin: 0;
+    width: 2.75rem;
+}
+
+.tick .form-check-input {
+    margin: 0;
+}
+
+.name {
+    color: var(--text);
+    grid-area: name;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.amount {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    grid-area: amount;
+    white-space: nowrap;
+}
+
+.meta {
+    align-items: center;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: .8rem;
+    gap: .35rem .5rem;
+    grid-area: meta;
+    min-width: 0;
+}
+
+/* The refund tag, as ExpenseGroup draws it. */
+.tag {
+    border: var(--border-width) dashed var(--border);
+    border-radius: 999px;
+    font-size: .72rem;
+    padding: 0 .5rem;
+}
+
+.rows li.off .name,
+.rows li.off .amount {
+    color: var(--muted);
+}
