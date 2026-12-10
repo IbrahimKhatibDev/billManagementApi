@@ -152,4 +152,59 @@ public sealed class CsvTableTests
         Assert.Equal(6, table.Records.Count);
         Assert.Empty(table.SetAside);
     }
+
+    [Fact]
+    public void An_odd_line_straight_after_the_header_does_not_cost_the_header()
+    {
+        var table = Read(
+            "Date,Description,Amount\n"
+            + "2026-12-03,SMITH, JOHN,4.35\n"
+            + "2026-12-04,COFFEE,5.00\n"
+            + "2026-12-05,TEA,3.10\n"
+            + "2026-12-06,BREAD,2.50\n");
+
+        Assert.Equal("Date", table.Records[0].Fields[0]);
+        Assert.Equal(new[] { 1, 3, 4, 5 }, table.Records.Select(r => r.Line));
+        Assert.Equal(new[] { 2 }, table.SetAside);
+    }
+
+    [Fact]
+    public void A_one_field_line_partway_through_keeps_every_row_around_it()
+    {
+        var table = Read(
+            "Date,Description,Amount\n"
+            + "2026-12-03,COFFEE,4.35\n"
+            + "2026-12-04,TEA,3.10\n"
+            + "Page 2\n"
+            + "2026-12-05,BREAD,2.50\n"
+            + "2026-12-06,MILK,1.99\n");
+
+        Assert.Equal(new[] { 1, 2, 3, 5, 6 }, table.Records.Select(r => r.Line));
+        Assert.Equal(new[] { 4 }, table.SetAside);
+    }
+
+    [Fact]
+    public void When_two_runs_are_equally_long_the_later_one_gives_the_width()
+    {
+        var table = Read(
+            "Date,Amount\n"
+            + "2026-12-03,4.35\n"
+            + "Date,Description,Amount\n"
+            + "2026-12-04,COFFEE,3.10\n");
+
+        Assert.Equal(3, table.ColumnCount);
+        Assert.Equal(new[] { 3, 4 }, table.Records.Select(r => r.Line));
+        Assert.Empty(table.SetAside);
+    }
+
+    [Fact]
+    public void A_comma_wins_when_it_and_a_semicolon_score_alike()
+    {
+        var table = Read(
+            "Date,Description;Amount\n"
+            + "2026-12-03,COFFEE;4.35\n");
+
+        Assert.Equal(',', table.Separator);
+        Assert.Equal("Date", table.Records[0].Fields[0]);
+    }
 }

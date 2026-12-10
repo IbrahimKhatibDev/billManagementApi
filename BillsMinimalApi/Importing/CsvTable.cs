@@ -18,10 +18,11 @@ public sealed record CsvRecord(int Line, IReadOnlyList<string> Fields);
 /// <item>A bank may put lines above the table (BMO does). The table's width is
 /// the field count of the longest run of consecutive records with the same
 /// count, of at least two fields; the later run wins a tie. The table starts at
-/// the first run of that width with at least two records (or at the longest run
-/// when it has one), and lines above it are ignored. After that, a record of
-/// another width is not part of the table: it is set aside, and reading carries
-/// on. Blank lines are ignored.</item>
+/// the first record with that width, and lines above it are ignored. After
+/// that, a record of another width is not part of the table: it is set aside,
+/// and reading carries on. Blank lines are ignored. The known limit: a run of
+/// lines above the table that is longer than the table, and of another width,
+/// is taken as the table.</item>
 /// </list>
 /// </summary>
 public sealed class CsvTable
@@ -63,14 +64,14 @@ public sealed class CsvTable
         }
 
         CsvTable? best = null;
-        var bestScore = 0;
+        var bestScore = int.MinValue;
 
         foreach (var separator in Separators)
         {
             var (records, setAside) = TableOf(Parse(text, separator));
             var score = records.Count - setAside.Count;
 
-            if (records.Count > 0 && (best is null || score > bestScore))
+            if (records.Count > 0 && score > bestScore)
             {
                 best = new CsvTable(separator, records, setAside);
                 bestScore = score;
@@ -217,54 +218,40 @@ public sealed class CsvTable
 
     private static (List<CsvRecord> Records, List<int> SetAside) TableOf(List<CsvRecord> records)
     {
-        var runs = new List<(int Start, int Length, int Width)>();
+        // The widest run is the longest run of at least two fields; the later
+        // one wins a tie.
+        var width = 0;
+        var widest = 0;
+        var length = 0;
 
         for (var i = 0; i < records.Count; i++)
         {
-            var width = records[i].Fields.Count;
+            length = i > 0 && records[i].Fields.Count == records[i - 1].Fields.Count ? length + 1 : 1;
 
-            if (runs.Count > 0 && runs[^1].Width == width)
+            if (records[i].Fields.Count >= 2 && length >= widest)
             {
-                runs[^1] = runs[^1] with { Length = runs[^1].Length + 1 };
-            }
-            else
-            {
-                runs.Add((i, 1, width));
+                width = records[i].Fields.Count;
+                widest = length;
             }
         }
-
-        // The longest run of at least two fields; the later one wins a tie.
-        var longest = default((int Start, int Length, int Width)?);
-
-        foreach (var run in runs)
-        {
-            if (run.Width >= 2 && (longest is null || run.Length >= longest.Value.Length))
-            {
-                longest = run;
-            }
-        }
-
-        if (longest is not { } widest)
-        {
-            return (new List<CsvRecord>(), new List<int>());
-        }
-
-        var start = widest.Length >= 2
-            ? runs.First(r => r.Width == widest.Width && r.Length >= 2).Start
-            : widest.Start;
 
         var table = new List<CsvRecord>();
         var setAside = new List<int>();
 
-        for (var i = start; i < records.Count; i++)
+        if (width == 0)
         {
-            if (records[i].Fields.Count == widest.Width)
+            return (table, setAside);
+        }
+
+        foreach (var record in records.SkipWhile(r => r.Fields.Count != width))
+        {
+            if (record.Fields.Count == width)
             {
-                table.Add(records[i]);
+                table.Add(record);
             }
             else
             {
-                setAside.Add(records[i].Line);
+                setAside.Add(record.Line);
             }
         }
 
