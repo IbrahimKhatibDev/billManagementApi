@@ -42,6 +42,12 @@ public sealed class RepeatPreviewTests
         Assert.Equal(BillMessages.TooOld, RepeatPreview.Starting(Monthly, D(2025, 12, 9), Today));
 
     [Fact]
+    public void An_invalid_schedule_gets_the_schedule_message() =>
+        Assert.Equal(
+            BillMessages.InvalidSchedule,
+            RepeatPreview.Starting(new RepeatSchedule(RepeatUnit.Month, 0), D(2026, 9, 23), Today));
+
+    [Fact]
     public void An_existing_series_names_its_next_new_bill() =>
         Assert.Equal("Next new bill: 1 Feb 2027", RepeatPreview.Existing(D(2027, 2, 1)));
 }

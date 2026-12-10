@@ -112,6 +112,14 @@ public sealed class RepeatScheduleTests
         Assert.All(RepeatSchedule.Choices, choice => Assert.True(choice.IsValid()));
     }
 
+    [Theory]
+    [InlineData(RepeatUnit.Month, 0)]
+    [InlineData(RepeatUnit.Week, -1)]
+    [InlineData((RepeatUnit)7, 1)]
+    public void An_invalid_schedule_refuses_to_list_dates_rather_than_loop_forever(RepeatUnit unit, int every) =>
+        Assert.Throws<InvalidOperationException>(
+            () => new RepeatSchedule(unit, every).DatesToCreate(D(2026, 9, 23), 23, D(2026, 12, 10)));
+
     [Fact]
     public void A_series_reaches_back_a_year_and_no_further()
     {

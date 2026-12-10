@@ -68,10 +68,18 @@ public sealed record RepeatSchedule(RepeatUnit Unit, int Every)
     /// <paramref name="lastDueDate"/>: the next date for as long as the one
     /// before it is on or before <paramref name="today"/> — every date that has
     /// come, then the first one after today. Empty while the series is still
-    /// ahead of today. Always ends, because every date is after the last.
+    /// ahead of today. Refuses an invalid schedule, whose next date would not be
+    /// after the last; for a valid one it always ends, because every date is
+    /// after the last.
     /// </summary>
     public IReadOnlyList<DateTime> DatesToCreate(DateTime lastDueDate, int anchorDay, DateTime today)
     {
+        if (!IsValid())
+        {
+            throw new InvalidOperationException(
+                string.Create(CultureInfo.InvariantCulture, $"Cannot list the dates of an invalid schedule (every {Every} {Unit})."));
+        }
+
         var dates = new List<DateTime>();
         var last = lastDueDate.Date;
 

@@ -17,6 +17,11 @@ public static class RepeatPreview
     /// <paramref name="schedule"/> adds.</summary>
     public static string Starting(RepeatSchedule schedule, DateTime dueDate, DateTime today)
     {
+        if (!schedule.IsValid())
+        {
+            return BillMessages.InvalidSchedule;
+        }
+
         if (RepeatSchedule.IsTooOld(dueDate, today))
         {
             return BillMessages.TooOld;
