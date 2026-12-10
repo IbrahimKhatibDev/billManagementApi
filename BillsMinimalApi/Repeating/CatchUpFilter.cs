@@ -13,33 +13,45 @@ public sealed class CatchUpFilter : IEndpointFilter
 {
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
-        var http = context.HttpContext;
-
-        if (HttpMethods.IsGet(http.Request.Method)
-            && http.RequestServices.GetRequiredService<ICurrentUser>().Id is { } ownerId)
+        if (HttpMethods.IsGet(context.HttpContext.Request.Method))
         {
-            var services = http.RequestServices;
-            var db = services.GetRequiredService<AppDbContext>();
-            var today = UtcDateTime.TodayFrom(services.GetRequiredService<TimeProvider>());
-
-            try
-            {
-                await RepeatingBills.CatchUpAsync(db, ownerId, today, http.RequestAborted);
-            }
-            catch (Exception ex) when (!http.RequestAborted.IsCancellationRequested)
-            {
-                // A read should not fail because the bills it would have made
-                // could not be. The transaction rolled back, so nothing of the
-                // attempt was kept, and the next read tries again. No payee or
-                // amount is logged: the message is fixed, and EF's exceptions
-                // carry no parameter values without sensitive-data logging.
-                db.ChangeTracker.Clear();
-
-                services.GetRequiredService<ILogger<CatchUpFilter>>()
-                    .LogError(ex, "Catching up repeating bills failed; answering the read without it.");
-            }
+            await CatchUpQuietlyAsync(context.HttpContext);
         }
 
         return await next(context);
+    }
+
+    /// <summary>
+    /// Brings the signed-in user's repeating bills up to date, and logs rather
+    /// than throws when that fails. Public for a route that reads bills without
+    /// being a GET: the bank import's read, which matches rows against them.
+    /// </summary>
+    public static async Task CatchUpQuietlyAsync(HttpContext http)
+    {
+        if (http.RequestServices.GetRequiredService<ICurrentUser>().Id is not { } ownerId)
+        {
+            return;
+        }
+
+        var services = http.RequestServices;
+        var db = services.GetRequiredService<AppDbContext>();
+        var today = UtcDateTime.TodayFrom(services.GetRequiredService<TimeProvider>());
+
+        try
+        {
+            await RepeatingBills.CatchUpAsync(db, ownerId, today, http.RequestAborted);
+        }
+        catch (Exception ex) when (!http.RequestAborted.IsCancellationRequested)
+        {
+            // A read should not fail because the bills it would have made
+            // could not be. The transaction rolled back, so nothing of the
+            // attempt was kept, and the next read tries again. No payee or
+            // amount is logged: the message is fixed, and EF's exceptions
+            // carry no parameter values without sensitive-data logging.
+            db.ChangeTracker.Clear();
+
+            services.GetRequiredService<ILogger<CatchUpFilter>>()
+                .LogError(ex, "Catching up repeating bills failed; answering the read without it.");
+        }
     }
 }

@@ -296,6 +296,7 @@ app.MapExpenseEndpoints();
 app.MapReceiptPhotoEndpoints();
 app.MapReceiptEndpoints();
 app.MapBankAccountEndpoints();
+app.MapImportEndpoints();
 
 app.Run();
 
