@@ -419,6 +419,75 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         return (await (client ?? Client).GetFromJsonAsync<CappedList<ExpenseDto>>(url))!;
     }
 
+    /// <summary>Arranges one repeating bill through POST, which starts its
+    /// series in the same write.</summary>
+    public async Task<BillDto> CreateRepeatingBillAsync(
+        string payeeName,
+        DateTime dueDate,
+        RepeatUnit unit = RepeatUnit.Month,
+        int every = 1,
+        bool paysItself = false,
+        decimal paymentDue = 100.00m,
+        bool paid = false,
+        bool chargedToCard = false,
+        HttpClient? client = null)
+    {
+        var response = await (client ?? Client).PostAsJsonAsync(Routes.Bills, new BillDto
+        {
+            PayeeName = payeeName,
+            DueDate = dueDate,
+            PaymentDue = paymentDue,
+            Paid = paid,
+            ChargedToCard = chargedToCard,
+            Repeat = new BillRepeat { Unit = unit, Every = every, PaysItself = paysItself },
+        });
+
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<BillDto>())!;
+    }
+
+    /// <summary>The series a bill belongs to, read past the ownership filter
+    /// (there is no request here).</summary>
+    public async Task<BillSeries> ReadSeriesOfAsync(long billId)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var seriesId = await db.Bills
+            .IgnoreQueryFilters()
+            .Where(b => b.Id == billId)
+            .Select(b => b.SeriesId)
+            .SingleAsync();
+
+        return await db.BillSeries
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .SingleAsync(s => s.Id == seriesId);
+    }
+
+    /// <summary>A series' bills, earliest first.</summary>
+    public async Task<List<Bill>> ReadSeriesBillsAsync(long seriesId)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        return await db.Bills
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(b => b.SeriesId == seriesId)
+            .OrderBy(b => b.DueDate)
+            .ToListAsync();
+    }
+
+    /// <summary>Puts an existing bill into a series — for arranging a series'
+    /// history without waiting for catch-up to make it.</summary>
+    public Task AddToSeriesAsync(long billId, long seriesId) =>
+        ExecuteSqlAsync($"UPDATE \"Bills\" SET \"SeriesId\" = {seriesId} WHERE \"Id\" = {billId}");
+
+    public Task SetLastDueDateAsync(long seriesId, DateTime date) =>
+        ExecuteSqlAsync(
+            $"UPDATE \"BillSeries\" SET \"LastDueDate\" = '{date:yyyy-MM-dd}T00:00:00Z' WHERE \"Id\" = {seriesId}");
+
     public async Task<ExpenseSummary> GetExpenseSummaryAsync(string? query = null, HttpClient? client = null)
     {
         var url = string.IsNullOrEmpty(query) ? Routes.ExpenseSummary : $"{Routes.ExpenseSummary}?{query}";
@@ -441,6 +510,8 @@ public static class Routes
     public const string ExpensesPaid = Expenses + "/paid";
 
     public const string ReceiptPhotos = "/restapi/receipt-photos";
+
+    public static string Repeat(long billId) => $"{Bills}/{billId}/repeat";
 
     public static string ExpensePhotos(long expenseId) => $"{Expenses}/{expenseId}/photos";
 
