@@ -215,7 +215,7 @@
                                 <Icon Name="plus" Size="14" Class="me-1" /> Add item
                             </button>
 
-                            @if (ItemsHint.Describe(Model.Total, Model.Items.Select(i => i.Amount)) is { } hint)
+                            @if (ItemsHint.Describe(Model.Amount, Model.Items.Select(i => i.Amount)) is { } hint)
                             {
                                 <p class="hint">@hint</p>
                             }
