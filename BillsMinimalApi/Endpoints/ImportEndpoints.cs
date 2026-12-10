@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using BillsMinimalApi.Auth;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Importing;
@@ -156,6 +157,64 @@ public static class ImportEndpoints
             return Results.Ok(reading);
         })
         .DisableAntiforgery();
+
+        // IMPORT
+        //
+        // One transaction under the per-user lock catch-up takes; see
+        // BankImporter. A refusal saves nothing, the layout included.
+        group.MapPost("/", async (
+            ImportRequest request,
+            AppDbContext db,
+            ICurrentUser user,
+            TimeProvider time,
+            ILoggerFactory loggers,
+            CancellationToken cancellationToken) =>
+        {
+            if (BankImporter.Check(request) is { } problem)
+                return Results.BadRequest(problem);
+
+            if (user.Id is not { } ownerId)
+                return Results.Unauthorized();
+
+            var clock = Stopwatch.StartNew();
+            ImportOutcome outcome;
+
+            try
+            {
+                outcome = await BankImporter.ImportAsync(
+                    db, ownerId, request, UtcDateTime.TodayFrom(time), cancellationToken);
+            }
+            catch (ImportRefusedException ex) when (ex.AccountNotFound)
+            {
+                return Results.NotFound();
+            }
+            catch (ImportRefusedException)
+            {
+                return Results.Conflict(ImportMessages.Changed);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // An expense or bill changed between being read here and saved.
+                return Results.Conflict(ImportMessages.Changed);
+            }
+            catch (DbUpdateException ex) when (BankImporter.IsFingerprintTaken(ex))
+            {
+                // The lock makes this unreachable for one user; the index is the backstop.
+                return Results.Conflict(ImportMessages.Changed);
+            }
+
+            loggers.CreateLogger(LogCategory).LogInformation(
+                "Import saved: {Added} added, {Joined} joined, {BillsPaid} bills paid, {Skipped} skipped, "
+                + "{AlreadyImported} already imported, {DurationMs} ms",
+                outcome.Added,
+                outcome.Joined,
+                outcome.BillsPaid,
+                outcome.Skipped,
+                outcome.AlreadyImported,
+                clock.ElapsedMilliseconds);
+
+            return Results.Ok(outcome);
+        });
     }
 
     private static int CountIn(ImportReading reading, ImportGroup group) =>
