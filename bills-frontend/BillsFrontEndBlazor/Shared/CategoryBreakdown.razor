@@ -22,7 +22,7 @@
             {
                 <li>
                     <span class="name">@row.Name</span>
-                    <span class="total">@row.Total.ToString("C")</span>
+                    <span class="total">@Money.Format(row.Total)</span>
                     <span class="bar" role="img" aria-label="@($"{row.SharePercent:0}% of the month")">
                         <span class="own" style="width: @Grow(row.SharePercent)%"></span>
                     </span>

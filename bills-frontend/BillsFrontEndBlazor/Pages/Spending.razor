@@ -109,7 +109,7 @@
             <div class="figures">
                 <article class="figure">
                     <span class="label">Spent</span>
-                    <span class="value">@_summary.Spent.ToString("C")</span>
+                    <span class="value">@Money.Format(_summary.Spent)</span>
                     <span class="note">@_summary.Count @(_summary.Count == 1 ? "purchase" : "purchases")</span>
                 </article>
 
@@ -118,7 +118,7 @@
                 <article class="figure">
                     <span class="label">Pending · all months</span>
                     <span class="value @(_summary.PendingTotal > 0 ? "late" : null)">
-                        @_summary.PendingTotal.ToString("C")
+                        @Money.Format(_summary.PendingTotal)
                     </span>
                     <span class="note">@_summary.PendingCount on credit</span>
                 </article>
@@ -252,7 +252,7 @@
                     <p>
                         Are you sure you want to delete
                         <strong>@SelectedCount @(SelectedCount == 1 ? "expense" : "expenses")</strong>
-                        totalling <strong>@SelectedTotal.ToString("C")</strong>?
+                        totalling <strong>@Money.Format(SelectedTotal)</strong>?
                     </p>
                     <p class="text-danger fw-bold">This action cannot be undone.</p>
                 </div>

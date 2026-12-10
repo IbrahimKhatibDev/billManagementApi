@@ -91,7 +91,7 @@
                             {
                                 <p class="scan-warning" role="status">
                                     <Icon Name="warning" Size="16" Class="me-1" />
-                                    You may already have this: @duplicate.Merchant, @duplicate.Date.ToString("MMM d"), @duplicate.Total.ToString("C").
+                                    You may already have this: @duplicate.Merchant, @duplicate.Date.ToString("MMM d"), @Money.Format(duplicate.Total).
                                 </p>
                             }
                         }

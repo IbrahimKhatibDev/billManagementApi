@@ -349,7 +349,7 @@
                 @if (_step == Step.Confirm)
                 {
                     <button type="button" class="btn btn-primary"
-                            disabled="@(_busy || _layoutProblem is not null || _reading is not { Sample.Count: > 0 })"
+                            disabled="@(_busy || _layoutProblem is not null || _choicesUnread || _reading is not { Sample.Count: > 0 })"
                             @onclick="ConfirmLayout">
                         Looks right
                     </button>
@@ -436,6 +436,10 @@
     private DateOrder _order;
     private bool _moneyOutIsNegative = true;
     private string? _layoutProblem;
+
+    /// <summary>The choices on screen were not read: a re-read failed, so the
+    /// reading is of an earlier choice. Looks right waits for one that works.</summary>
+    private bool _choicesUnread;
 
     private List<ImportPreviewRow> _rows = new();
 
@@ -863,6 +867,7 @@
         }
 
         _reading = reading;
+        _choicesUnread = false;
 
         if (_step == Step.Choose && reading.NeedsConfirming)
         {
@@ -884,6 +889,7 @@
         _order = layout.DateOrder;
         _moneyOutIsNegative = layout.MoneyOutIsNegative;
         _layoutProblem = null;
+        _choicesUnread = false;
         _step = Step.Confirm;
     }
 
@@ -939,6 +945,7 @@
 
             if (layout is not null)
             {
+                _choicesUnread = true;
                 await ReadAsync(layout);
             }
         }
