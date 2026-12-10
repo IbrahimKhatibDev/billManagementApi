@@ -19,8 +19,37 @@ namespace BillsFrontEndBlazor.Models
         [Required(ErrorMessage = "Date is required.")]
         public DateTime? Date { get; set; }
 
-        [Range(0.01, double.MaxValue, ErrorMessage = "Total must be greater than zero.")]
+        /// <summary>Negative for a refund. The form edits it through
+        /// <see cref="Amount"/> and <see cref="IsRefund"/>.</summary>
         public decimal Total { get; set; }
+
+        private bool _refund;
+
+        /// <summary>
+        /// The form's amount: the total without its sign. A phone's decimal
+        /// keypad has no minus key, so the sign is a tick instead
+        /// (<see cref="IsRefund"/>).
+        /// </summary>
+        [JsonIgnore]
+        [Range(0.01, double.MaxValue, ErrorMessage = "Total must be greater than zero.")]
+        public decimal Amount
+        {
+            get => Math.Abs(Total);
+            set => Total = IsRefund ? -Math.Abs(value) : Math.Abs(value);
+        }
+
+        /// <summary>Money back. Stored as a negative total. Remembered apart
+        /// from the total so it can be ticked before an amount is typed.</summary>
+        [JsonIgnore]
+        public bool IsRefund
+        {
+            get => _refund || Total < 0;
+            set
+            {
+                _refund = value;
+                Total = value ? -Math.Abs(Total) : Math.Abs(Total);
+            }
+        }
 
         public SpendingCategory Category { get; set; }
 
@@ -53,6 +82,7 @@ namespace BillsFrontEndBlazor.Models
             Merchant = Merchant,
             Date = Date,
             Total = Total,
+            IsRefund = IsRefund,
             Category = Category,
             Paid = Paid,
             BillId = BillId,

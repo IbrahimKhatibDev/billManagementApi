@@ -16,7 +16,8 @@ public class ExpenseDto
     [Required(ErrorMessage = "Please enter the date.")]
     public DateTime? Date { get; set; }
 
-    [Range(0.01, double.MaxValue, ErrorMessage = "The total must be positive.")]
+    /// <summary>Negative for a refund.</summary>
+    [NonZero]
     public decimal Total { get; set; }
 
     [EnumDataType(typeof(SpendingCategory), ErrorMessage = "That is not one of the categories.")]
