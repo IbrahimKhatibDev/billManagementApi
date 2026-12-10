@@ -28,6 +28,14 @@ namespace BillsFrontEndBlazor.Models
 
         public bool IsCardPayment { get; set; }
 
+        /// <summary>Paid with a credit card; its spending stays pending until
+        /// the card is paid.</summary>
+        public bool ChargedToCard { get; set; }
+
+        /// <summary>How the bill repeats, or null. Sent on create, which starts a
+        /// series; the API ignores it on update.</summary>
+        public BillRepeat? Repeat { get; set; }
+
         public int Version { get; set; }
     }
 }

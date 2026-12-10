@@ -834,6 +834,7 @@ namespace BillsFrontEndBlazor.Pages
             var amount = bill.PaymentDue;
             var category = bill.Category;
             var isCardPayment = bill.IsCardPayment;
+            var chargedToCard = bill.ChargedToCard;
 
             edit.Apply(bill);
 
@@ -848,6 +849,7 @@ namespace BillsFrontEndBlazor.Pages
                     bill.PaymentDue = amount;
                     bill.Category = category;
                     bill.IsCardPayment = isCardPayment;
+                    bill.ChargedToCard = chargedToCard;
 
                     Toasts.ShowError(result.ToMessage("update"));
 

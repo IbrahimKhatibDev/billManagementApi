@@ -59,6 +59,13 @@
                                         {
                                             b.Category = choice.Category;
                                             b.IsCardPayment = choice.IsCardPayment;
+
+                                            // A card payment can't also be charged to a
+                                            // card, and the API refuses the two together.
+                                            if (choice.IsCardPayment)
+                                            {
+                                                b.ChargedToCard = false;
+                                            }
                                         })))" />
                 </span>
 
@@ -246,7 +253,9 @@
         bill.DueDate?.ToString("MMM d, yyyy") ?? "—";
 
     /// <summary>How far off the due date is, in plain words. Only for unpaid
-    /// bills — once something is paid, how late it was is history.</summary>
+    /// bills — once something is paid, how late it was is history. An unpaid
+    /// bill that pays itself, not yet late, says so: it will move to Paid by
+    /// itself on its date.</summary>
     private static string? DueRelativeText(Bill bill, DateTime today)
     {
         if (bill.Paid || bill.DueDate is not { } due)
@@ -256,7 +265,7 @@
 
         var days = (due.Date - today.Date).Days;
 
-        return days switch
+        var when = days switch
         {
             0 => "due today",
             1 => "due tomorrow",
@@ -265,5 +274,12 @@
             <= 7 => $"in {days} days",
             _ => null,
         };
+
+        if (days >= 0 && bill.Repeat is { PaysItself: true })
+        {
+            return when is null ? "pays itself" : $"{when} · pays itself";
+        }
+
+        return when;
     }
 }

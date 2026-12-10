@@ -5,7 +5,7 @@
 @inject BillsFrontEndBlazor.Services.BillService BillService
 
 @* Idea 8. The line goes to the server, the server says what it made of it, and
-   the three chips are editable — so a misread date costs one click rather than
+   the chips are editable — so a misread date costs one click rather than
    a retyped sentence. *@
 <section class="quick-add">
 
@@ -46,6 +46,10 @@
                         Label="due date"
                         Date="@_reading.DueDate"
                         DateCommitted="SetDueDate" />
+
+            <RepeatPicker Value="@_reading.Repeat"
+                          Label="repeats"
+                          Changed="SetRepeat" />
         </div>
     }
 
@@ -174,6 +178,14 @@
         }
     }
 
+    private void SetRepeat(RepeatSchedule? value)
+    {
+        if (_reading is not null)
+        {
+            _reading.Repeat = value;
+        }
+    }
+
     private async Task CommitAsync()
     {
         if (!CanAdd || _reading is null)
@@ -196,6 +208,12 @@
 
                 PaymentDue = _reading.Amount!.Value,
                 Paid = false,
+
+                // A schedule starts a series with the bill. Pays itself starts
+                // off; the row's ↻ sheet turns it on.
+                Repeat = _reading.Repeat is { } schedule
+                    ? new BillRepeat { Unit = schedule.Unit, Every = schedule.Every }
+                    : null,
             };
 
             if (await OnAdd(bill))
