@@ -436,7 +436,14 @@ namespace BillsFrontEndBlazor.Pages
             _isImporting = true;
         }
 
-        private void CloseImport() => _isImporting = false;
+        /// <summary>Closes the sheet and reloads. Closing during Import cancels
+        /// the request, but the API may already have saved it, and the page
+        /// should show what it holds. Import is idempotent, so nothing doubles.</summary>
+        private async Task CloseImport()
+        {
+            _isImporting = false;
+            await LoadAsync();
+        }
 
         /// <summary>Closes the sheet, says what the import did, and reloads the
         /// page, which now holds the added rows.</summary>

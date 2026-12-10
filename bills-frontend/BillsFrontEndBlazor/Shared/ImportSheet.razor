@@ -530,6 +530,9 @@
             return;
         }
 
+        // LoadAccountsAsync keeps the error it finds; this one is the failure
+        // being retried, and must not outlive a success.
+        _error = null;
         _loadingAccounts = true;
 
         try
