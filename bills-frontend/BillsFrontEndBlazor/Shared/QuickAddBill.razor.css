@@ -71,8 +71,8 @@
     gap: .5rem;
 }
 
-/* The three pieces are InlineEdit instances, so a misreading is one click from
-   fixed. ::deep because the scope attribute lands on this component's own
+/* Payee, amount and date are InlineEdit instances, so a misreading is one click
+   from fixed. ::deep because the scope attribute lands on this component's own
    markup, not on what InlineEdit renders inside it — and these rules carry more
    weight than InlineEdit's own, which is what lets a plain reader become a
    chip here without changing it everywhere else. */
@@ -90,4 +90,36 @@
 
 .reading ::deep .editor {
     max-width: 11rem;
+}
+
+/* The fourth piece is a RepeatPicker: a native select, so a phone opens its
+   own picker in one tap. Here it wears the same chip as the three beside it,
+   native arrow and all; in a bill row and in the forms it keeps its own look.
+   Hover and focus follow InlineEdit's reader rather than the picker's, whose
+   grey border would replace the accent one. */
+.reading ::deep .picker {
+    border: var(--border-width) solid var(--accent);
+    border-radius: 6px;
+    color: var(--accent-text);
+    font-size: .78rem;
+    /* A select ignores line-height, so the chips' 1.5 line is given as a
+       height instead: line, padding and border, as the readers measure. */
+    min-height: calc(1.5em + .36rem + 2 * var(--border-width));
+    padding: .18rem .55rem;
+}
+
+.reading ::deep .picker:hover:not(:disabled) {
+    background: var(--sunken);
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+/* :not(:disabled) adds the weight to beat the picker's own hover rule, which
+   turns the outline off and comes later in the bundle; a disabled select
+   cannot take focus, so it narrows nothing. */
+.reading ::deep .picker:focus-visible:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent-text);
+    outline: var(--border-width) solid var(--accent);
+    outline-offset: 1px;
 }
