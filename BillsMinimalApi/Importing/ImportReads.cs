@@ -63,7 +63,10 @@ public static class ImportReads
         }
         else
         {
-            layout = LayoutGuess.Guess(table, saved?.DateOrder);
+            // A saved layout that does not fit may still carry a date order,
+            // but not one that is not a DateOrder.
+            DateOrder? savedOrder = saved is not null && Enum.IsDefined(saved.DateOrder) ? saved.DateOrder : null;
+            layout = LayoutGuess.Guess(table, savedOrder);
             needsConfirming = true;
         }
 

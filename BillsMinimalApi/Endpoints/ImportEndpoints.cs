@@ -5,6 +5,7 @@ using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Importing;
 using BillsMinimalApi.Repeating;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 
 namespace BillsMinimalApi.Endpoints;
@@ -22,6 +23,14 @@ public static class ImportEndpoints
     public const string AccountField = "accountId";
 
     public const string LayoutField = "layout";
+
+    /// <summary>The most a read request may send: the file's limit plus room
+    /// for the form around it and the layout field.</summary>
+    public const long MaxRequestBytes = ImportLimits.MaxBytes + 64 * 1024;
+
+    /// <summary>The longest a form field's value may be: the layout, as JSON.
+    /// The file is not a value; its own limit is <see cref="MaxRequestBytes"/>.</summary>
+    private const int MaxFieldChars = 64 * 1024;
 
     public static void MapImportEndpoints(this IEndpointRouteBuilder app)
     {
@@ -44,7 +53,42 @@ public static class ImportEndpoints
             if (!request.HasFormContentType)
                 return Results.BadRequest(ImportMessages.NoTable);
 
-            var form = await request.ReadFormAsync(cancellationToken);
+            // Refuse a body that says it is too big before reading any of it.
+            if (request.ContentLength > MaxRequestBytes)
+                return Results.BadRequest(ImportMessages.TooLarge);
+
+            // A body with no Content-Length (chunked) must not run past the cap
+            // either: the server stops reading at it, and the form reader has
+            // its own limits below.
+            if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodyLimit)
+                bodyLimit.MaxRequestBodySize = MaxRequestBytes;
+
+            IFormCollection form;
+
+            try
+            {
+                form = await request.ReadFormAsync(
+                    new FormOptions
+                    {
+                        MultipartBodyLengthLimit = MaxRequestBytes,
+                        ValueLengthLimit = MaxFieldChars,
+                        MemoryBufferThreshold = (int)MaxRequestBytes,
+                    },
+                    cancellationToken);
+            }
+            catch (BadHttpRequestException ex) when (ex.StatusCode == StatusCodes.Status413PayloadTooLarge)
+            {
+                return Results.BadRequest(ImportMessages.TooLarge);
+            }
+            catch (InvalidDataException ex)
+            {
+                // The multipart reader's: a limit was hit, or the body is not
+                // a form it can read.
+                return Results.BadRequest(
+                    ex.Message.Contains("limit", StringComparison.OrdinalIgnoreCase)
+                        ? ImportMessages.TooLarge
+                        : ImportMessages.NoTable);
+            }
 
             if (!long.TryParse(form[AccountField].ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var accountId))
                 return Results.NotFound();

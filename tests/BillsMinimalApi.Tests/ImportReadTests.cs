@@ -1,7 +1,9 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using BillsMinimalApi.Contracts;
+using BillsMinimalApi.Models;
 
 namespace BillsMinimalApi.Tests;
 
@@ -199,5 +201,180 @@ public sealed class ImportReadTests(PostgresApiFixture fixture) : ApiTestBase(fi
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(ImportMessages.TooLarge, await MessageOf(response));
+    }
+
+    // The route's cap: the file's limit plus room for the form around it.
+    private const long RequestCap = ImportLimits.MaxBytes + 64 * 1024;
+
+    /// <summary>A form built field by field, so a test can leave one out or
+    /// send it malformed.</summary>
+    private static MultipartFormDataContent FormOf(byte[]? file, string? accountId, string? layoutJson = null)
+    {
+        var form = new MultipartFormDataContent();
+
+        if (file is not null)
+        {
+            form.Add(new ByteArrayContent(file), "file", "statement.csv");
+        }
+
+        if (accountId is not null)
+        {
+            form.Add(new StringContent(accountId), "accountId");
+        }
+
+        if (layoutJson is not null)
+        {
+            form.Add(new StringContent(layoutJson), "layout");
+        }
+
+        return form;
+    }
+
+    [Fact]
+    public async Task A_body_over_the_cap_is_too_large_before_it_is_read()
+    {
+        var account = await Fixture.CreateAccountAsync("Chequing", AccountKind.Chequing);
+        var bytes = Enumerable.Repeat((byte)'a', (int)RequestCap).ToArray();
+
+        var response = await Client.PostAsync(Routes.ImportRead, BankFiles.Form(bytes, account.Id));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(ImportMessages.TooLarge, await MessageOf(response));
+    }
+
+    [Fact]
+    public async Task A_declared_length_over_the_cap_is_refused_without_reading_the_body()
+    {
+        // A body that would be refused as no table if it were read, so
+        // TooLarge can only come from the declared length.
+        var body = new StringContent("not a form");
+        body.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=xyz");
+        body.Headers.ContentLength = RequestCap + 1;
+
+        var response = await Client.PostAsync(Routes.ImportRead, body);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(ImportMessages.TooLarge, await MessageOf(response));
+    }
+
+    [Fact]
+    public async Task A_malformed_multipart_body_is_a_bad_request_not_an_error()
+    {
+        // A section with no Content-Disposition: the form reader cannot name it.
+        var body = new StringContent("--xyz\r\nContent-Type: text/plain\r\n\r\nDate,Description\r\n--xyz--\r\n");
+        body.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=xyz");
+
+        var response = await Client.PostAsync(Routes.ImportRead, body);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(ImportMessages.NoTable, await MessageOf(response));
+    }
+
+    [Fact]
+    public async Task A_body_that_is_not_a_form_is_a_bad_request()
+    {
+        var response = await Client.PostAsJsonAsync(Routes.ImportRead, new { accountId = 1 });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(ImportMessages.NoTable, await MessageOf(response));
+    }
+
+    [Fact]
+    public async Task A_layout_that_does_not_fit_the_file_is_refused()
+    {
+        var account = await Fixture.CreateAccountAsync("Chequing", AccountKind.Chequing);
+        var first = await BankFiles.ReadAsync(Client, account.Id, BankFiles.Chequing);
+        first.Layout.ColumnCount = 5;
+
+        var response = await BankFiles.PostReadAsync(Client, account.Id, BankFiles.Chequing, first.Layout);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(ImportMessages.NoTable, await MessageOf(response));
+    }
+
+    [Fact]
+    public async Task A_layout_that_is_not_json_is_a_bad_request()
+    {
+        var account = await Fixture.CreateAccountAsync("Chequing", AccountKind.Chequing);
+        var bytes = Encoding.UTF8.GetBytes(BankFiles.Chequing);
+
+        var response = await Client.PostAsync(
+            Routes.ImportRead, FormOf(bytes, account.Id.ToString(), "{not json"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(ImportMessages.NoTable, await MessageOf(response));
+    }
+
+    [Fact]
+    public async Task A_missing_file_is_a_bad_request()
+    {
+        var account = await Fixture.CreateAccountAsync("Chequing", AccountKind.Chequing);
+
+        var response = await Client.PostAsync(Routes.ImportRead, FormOf(null, account.Id.ToString()));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(ImportMessages.NoTable, await MessageOf(response));
+    }
+
+    [Fact]
+    public async Task An_empty_file_is_a_bad_request()
+    {
+        var account = await Fixture.CreateAccountAsync("Chequing", AccountKind.Chequing);
+
+        var response = await Client.PostAsync(Routes.ImportRead, FormOf(Array.Empty<byte>(), account.Id.ToString()));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(ImportMessages.NoTable, await MessageOf(response));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("-1")]
+    public async Task An_account_id_that_is_not_a_number_is_not_found(string accountId)
+    {
+        var bytes = Encoding.UTF8.GetBytes(BankFiles.Chequing);
+
+        var response = await Client.PostAsync(Routes.ImportRead, FormOf(bytes, accountId));
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_paid_bill_is_not_offered_as_a_match()
+    {
+        var account = await Fixture.CreateAccountAsync("Chequing", AccountKind.Chequing);
+        await Fixture.CreateBillAsync("Rogers", 85m, paid: true, dueDate: D(2026, 12, 14));
+
+        var reading = await BankFiles.ReadAsync(Client, account.Id, BankFiles.Chequing);
+
+        Assert.NotEqual(ImportDecision.PayBill, reading.Rows[4].Decision);
+        Assert.Null(reading.Rows[4].BillId);
+    }
+
+    [Fact]
+    public async Task An_expense_a_bank_row_already_points_at_is_not_offered_as_a_match()
+    {
+        var account = await Fixture.CreateAccountAsync("Chequing", AccountKind.Chequing);
+        var tim = await Fixture.CreateExpenseAsync("Tim Hortons", 4.35m, D(2026, 12, 3), SpendingCategory.Dining);
+
+        await Fixture.SaveBankRowsAsync(new BankRow
+        {
+            OwnerId = Fixture.OwnerId,
+            AccountId = account.Id,
+            Date = D(2026, 11, 30),
+            Amount = 4.35m,
+            Description = "TIM HORTONS #1234 TORONTO ON",
+            Key = "TIM HORTONS TORONTO",
+            Fingerprint = new string('c', 64),
+            Outcome = BankRowOutcome.Added,
+            ExpenseId = tim.Id,
+        });
+
+        var reading = await BankFiles.ReadAsync(Client, account.Id, BankFiles.Chequing);
+
+        Assert.NotEqual(ImportDecision.Join, reading.Rows[1].Decision);
+        Assert.NotEqual(tim.Id, reading.Rows[1].ExpenseId);
+        Assert.Equal(ImportGroup.New, reading.Rows[1].Group);
     }
 }
