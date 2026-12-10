@@ -1057,8 +1057,8 @@ a time zone.
 | `POST` | `/restapi/bank-accounts` | Add one; 400 for a name outside 1–60 characters or an unknown kind, 409 for a name you already use (ignoring case) |
 | `PUT` | `/restapi/bank-accounts/{id}` | Rename it and set its kind; 409 on a stale `version` or a name you already use |
 | `DELETE` | `/restapi/bank-accounts/{id}` | Delete it and its imported rows. The expenses it added and the bills it paid stay; 204 |
-| `POST` | `/restapi/imports/read` | Read a file and sort its rows. Stores nothing |
-| `POST` | `/restapi/imports` | Import a previewed file in one transaction |
+| `POST` | `/restapi/imports/read` | Read a file and sort its rows. Stores nothing; 404 for an account that isn't yours |
+| `POST` | `/restapi/imports` | Import a previewed file in one transaction; 404 for an account that isn't yours |
 
 **Reading** takes `multipart/form-data` with `file`, `accountId` and,
 optionally, `layout` (an `ImportLayout` as JSON). It brings repeating bills up to
@@ -1081,7 +1081,8 @@ decides:
    recorded (rule 4).
 3. Pays an unpaid bill of the same amount due within 7 days either way.
 4. Matches an expense of the same total dated from 4 days before to 1 day after
-   that no bank row has added or joined yet.
+   that no bank row has added or joined, and whose bill, if a bill made it, no
+   bank row has paid.
 5. Chequing money out whose words make it a transfer, a card payment or a cash
    withdrawal is left out. "BILL PAYMENT" stays spending.
 6. Otherwise new, with a store name cleaned from the description and a category
@@ -1095,20 +1096,21 @@ once. The second answers 200 with everything already imported. Each row is
 stored with a SHA-256 fingerprint, unique per account, so no row is imported
 twice, a skipped one included. Joining from a card turns a paid expense pending,
 or charges the bill that made it to a card. A bill paid from a card is charged
-to it. Paying a bill goes through the bill's own rules, so its spending is
-recorded once, as today, and none for a credit card payment. An expense or bill
-that changed since the read, or that is not yours, is 409 and nothing is saved.
+to it, unless it is a credit card payment. Paying a bill goes through the bill's
+own rules, so its spending is recorded once, dated the bank row's date, and none
+for a credit card payment. An expense or bill that changed since the read, that
+is not yours, or whose amount differs from the row's, is 409 and nothing is saved.
 The answer is `{ "added": 3, "joined": 2, "billsPaid": 1, "skipped": 2, "alreadyImported": 0 }`.
 
 | Message | When |
 |---|---|
 | That file is too large. Export a shorter date range. | Over 1 MB or over 5,000 rows (400) |
-| Couldn't find dates and amounts in this file. Is it your bank's CSV export? | Empty, not text, or no date and amount columns (400) |
+| Couldn't find dates and amounts in this file. Is it your bank's CSV export? | Empty, not text, no date and amount columns, an unreadable `layout`, or a request that isn't a form (400) |
 | Something changed while you were checking. Read the file again. | A stale or claimed match (409) |
 | You already have an account with that name. | Adding or renaming an account (409) |
 | Give the account a name of 1 to 60 characters. | Adding or renaming an account (400) |
 | Choose Chequing or Credit card. | Adding or renaming an account (400) |
-| Some rows can't be imported as sent. Read the file again. | A row the preview would never send (400) |
+| Some rows can't be imported as sent. Read the file again. | A row, or a layout too big to save, that the preview would never send (400) |
 
 Logs hold counts and milliseconds only, never a description, store name, payee,
 amount or file name.
@@ -1159,8 +1161,8 @@ dotnet test BillsMinimalApi.sln
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 777 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 399 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 788 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 408 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1187,7 +1189,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-399 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+408 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their

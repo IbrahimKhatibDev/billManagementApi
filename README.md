@@ -189,7 +189,7 @@ with the same header go straight to a preview in three groups:
 - **Already recorded** — a charge you already entered is joined to its bank row
   rather than added twice, and a row that pays one of your unpaid bills marks
   the bill paid.
-- **Left out** — pay and other money in, transfers, card payments and cash
+- **Left out** — pay and other money in on chequing, transfers, card payments and cash
   withdrawals. Tick one to add it after all.
 
 Nothing is saved until **Import**, and a file that overlaps one you imported
@@ -332,7 +332,7 @@ dotnet test BillsMinimalApi/BillsMinimalApi.sln
 
 1176 tests in two projects, split by what they need to run:
 
-**399 integration tests** covering the full API surface — CRUD, optimistic
+**408 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
 report aggregates, the expense routes, receipt photos and their four-photo cap, reading a receipt through a stand-in for the model, the per-user read limit, changing the date of an expense a bill
@@ -344,7 +344,7 @@ without a token, and one user getting **404** rather than 403 on another user's
 bill for GET, PUT and DELETE alike. 403 would confirm the bill exists, which is a
 thing user B should not be able to learn.
 
-**777 unit tests** over the arithmetic underneath it: the report date presets,
+**788 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
