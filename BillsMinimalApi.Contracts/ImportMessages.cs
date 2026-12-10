@@ -36,4 +36,10 @@ public static class ImportLimits
 
     /// <summary>An expense's store name, as the expense table holds it.</summary>
     public const int MaxStoreNameLength = 255;
+
+    /// <summary>The longest header signature an account's saved layout keeps.</summary>
+    public const int MaxSignatureLength = 4_000;
+
+    /// <summary>The most columns an account's saved layout may describe.</summary>
+    public const int MaxColumns = 200;
 }

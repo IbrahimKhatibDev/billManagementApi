@@ -19,6 +19,25 @@ public sealed class ImportReadTests(PostgresApiFixture fixture) : ApiTestBase(fi
         await response.Content.ReadFromJsonAsync<string>();
 
     [Fact]
+    public async Task The_spending_of_a_bill_an_import_paid_is_not_offered_to_a_later_file()
+    {
+        Fixture.Clock.Set(D(2026, 12, 15));
+        var chequing = await Fixture.CreateAccountAsync("Chequing", AccountKind.Chequing);
+        var card = await Fixture.CreateAccountAsync("TD Visa", AccountKind.CreditCard);
+        await Fixture.CreateBillAsync("Rogers", 85m, dueDate: D(2026, 12, 14));
+        await BankFiles.ReadAndImportAsync(Client, chequing.Id, BankFiles.Chequing);
+
+        var reading = await BankFiles.ReadAsync(Client, card.Id, BankFiles.Csv(
+            "Date,Description,Amount",
+            "12/15/2026,HARDWARE DEPOT TORONTO ON,85.00"));
+
+        var row = Assert.Single(reading.Rows);
+        Assert.Equal(ImportGroup.New, row.Group);
+        Assert.Equal(ImportDecision.Add, row.Decision);
+        Assert.Null(row.ExpenseId);
+    }
+
+    [Fact]
     public async Task A_file_is_sorted_against_your_bills_and_spending()
     {
         var account = await Fixture.CreateAccountAsync("Chequing", AccountKind.Chequing);

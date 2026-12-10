@@ -147,10 +147,12 @@ public static class ImportReads
         var expensesFrom = first.AddDays(-ImportSorting.ExpenseDaysBefore);
         var expensesTo = last.AddDays(ImportSorting.ExpenseDaysAfter);
 
-        // Not one a bank row already added or joined.
+        // Not one a bank row already added or joined, nor one made by a bill a
+        // bank row paid.
         var expenses = await db.Expenses
             .AsNoTracking()
-            .Where(e => e.Date >= expensesFrom && e.Date <= expensesTo && !db.BankRows.Any(r => r.ExpenseId == e.Id))
+            .Where(e => e.Date >= expensesFrom && e.Date <= expensesTo
+                && !db.BankRows.Any(r => r.ExpenseId == e.Id || (e.BillId != null && r.BillId == e.BillId)))
             .Select(e => new ExpenseCandidate(
                 e.Id, e.Merchant, e.Date, e.Total, e.Paid, e.BillId, e.Bill != null && e.Bill.ChargedToCard, e.Version))
             .ToListAsync(cancellationToken);

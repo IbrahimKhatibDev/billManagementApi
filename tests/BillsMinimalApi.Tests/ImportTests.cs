@@ -48,10 +48,10 @@ public sealed class ImportTests(PostgresApiFixture fixture) : ApiTestBase(fixtur
         Assert.True(added.Paid);
         Assert.Equal(Fixture.OwnerId, added.OwnerId);
 
-        // Paid through the bill's own rules: its spending is recorded as today.
+        // Paid through the bill's own rules: its spending is dated the bank row's day.
         Assert.True((await Fixture.ReadEntityAsync(rogers.Id))!.Paid);
         var billSpending = (await Fixture.ReadExpenseForBillAsync(rogers.Id))!;
-        Assert.Equal(D(2026, 12, 15), billSpending.Date);
+        Assert.Equal(D(2026, 12, 14), billSpending.Date);
         Assert.True(billSpending.Paid);
 
         var rows = await Fixture.ReadBankRowsAsync();
@@ -195,7 +195,7 @@ public sealed class ImportTests(PostgresApiFixture fixture) : ApiTestBase(fixtur
 
         var spending = (await Fixture.ReadExpenseForBillAsync(spotify.Id))!;
         Assert.False(spending.Paid);
-        Assert.Equal(D(2026, 12, 22), spending.Date);
+        Assert.Equal(D(2026, 12, 21), spending.Date);
     }
 
     [Fact]
@@ -370,6 +370,162 @@ public sealed class ImportTests(PostgresApiFixture fixture) : ApiTestBase(fixtur
         Assert.Equal(1, (await Fixture.ReadExpensesAsync()).Single(e => e.Id == theirExpense.Id).Version);
     }
 
+    private static ImportRowDecision Decided(
+        ImportDecision decision,
+        string description,
+        decimal amount,
+        DateTime date,
+        long? expenseId = null,
+        long? billId = null,
+        int? version = null) => new()
+    {
+        Date = date,
+        Amount = amount,
+        Description = description,
+        Occurrence = 1,
+        Decision = decision,
+        ExpenseId = expenseId,
+        BillId = billId,
+        Version = version,
+    };
+
+    private static ImportRequest Asking(long accountId, params ImportRowDecision[] rows) =>
+        new() { AccountId = accountId, Rows = rows.ToList() };
+
+    private async Task AssertChangedAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(ImportMessages.Changed, await MessageOf(response));
+    }
+
+    [Fact]
+    public async Task A_join_to_an_expense_a_bank_row_already_joined_is_refused()
+    {
+        var account = await ChequingAsync();
+        var tim = await Fixture.CreateExpenseAsync("Tim Hortons", 4.35m, D(2026, 12, 3), SpendingCategory.Dining);
+        await BankFiles.ReadAndImportAsync(Client, account.Id, BankFiles.Chequing);
+        var rowsBefore = (await Fixture.ReadBankRowsAsync()).Count;
+        var version = (await Fixture.ReadExpensesAsync()).Single(e => e.Id == tim.Id).Version;
+
+        var response = await BankFiles.PostImportAsync(Client, Asking(account.Id,
+            Decided(ImportDecision.Join, "TIM HORTONS ANOTHER", 4.35m, D(2026, 12, 3), expenseId: tim.Id, version: version)));
+
+        await AssertChangedAsync(response);
+        Assert.Equal(rowsBefore, (await Fixture.ReadBankRowsAsync()).Count);
+        Assert.Equal(version, (await Fixture.ReadExpensesAsync()).Single(e => e.Id == tim.Id).Version);
+    }
+
+    [Fact]
+    public async Task One_expense_or_bill_claimed_by_two_rows_of_one_request_is_refused()
+    {
+        var account = await ChequingAsync();
+        var tim = await Fixture.CreateExpenseAsync("Tim Hortons", 4.35m, D(2026, 12, 3), SpendingCategory.Dining);
+        var rogers = await Fixture.CreateBillAsync("Rogers", 85m, dueDate: D(2026, 12, 14));
+
+        var twiceJoined = await BankFiles.PostImportAsync(Client, Asking(account.Id,
+            Decided(ImportDecision.Join, "TIM ONE", 4.35m, D(2026, 12, 3), expenseId: tim.Id, version: tim.Version),
+            Decided(ImportDecision.Join, "TIM TWO", 4.35m, D(2026, 12, 3), expenseId: tim.Id, version: tim.Version)));
+
+        var twicePaid = await BankFiles.PostImportAsync(Client, Asking(account.Id,
+            Decided(ImportDecision.PayBill, "ROGERS ONE", 85m, D(2026, 12, 14), billId: rogers.Id, version: rogers.Version),
+            Decided(ImportDecision.PayBill, "ROGERS TWO", 85m, D(2026, 12, 14), billId: rogers.Id, version: rogers.Version)));
+
+        await AssertChangedAsync(twiceJoined);
+        await AssertChangedAsync(twicePaid);
+        Assert.Empty(await Fixture.ReadBankRowsAsync());
+        Assert.Single(await Fixture.ReadExpensesAsync());
+        Assert.False((await Fixture.ReadEntityAsync(rogers.Id))!.Paid);
+        Assert.Equal(rogers.Version, (await Fixture.ReadEntityAsync(rogers.Id))!.Version);
+    }
+
+    [Fact]
+    public async Task A_stale_version_on_a_bill_still_unpaid_is_refused()
+    {
+        var account = await ChequingAsync();
+        var rogers = await Fixture.CreateBillAsync("Rogers", 85m, dueDate: D(2026, 12, 14));
+
+        // Another edit moves the version, and leaves the bill unpaid.
+        rogers.Category = SpendingCategory.Utilities;
+        (await Client.PutAsJsonAsync($"{Routes.Bills}/{rogers.Id}", rogers)).EnsureSuccessStatusCode();
+        var edited = (await Fixture.ReadEntityAsync(rogers.Id))!;
+        Assert.False(edited.Paid);
+        Assert.NotEqual(rogers.Version, edited.Version);
+
+        var response = await BankFiles.PostImportAsync(Client, Asking(account.Id,
+            Decided(ImportDecision.PayBill, "ROGERS", 85m, D(2026, 12, 14), billId: rogers.Id, version: rogers.Version)));
+
+        await AssertChangedAsync(response);
+        Assert.Empty(await Fixture.ReadBankRowsAsync());
+        Assert.Empty(await Fixture.ReadExpensesAsync());
+        var after = (await Fixture.ReadEntityAsync(rogers.Id))!;
+        Assert.False(after.Paid);
+        Assert.Equal(edited.Version, after.Version);
+    }
+
+    [Fact]
+    public async Task A_row_whose_amount_differs_from_the_match_is_refused()
+    {
+        var account = await ChequingAsync();
+        var tim = await Fixture.CreateExpenseAsync("Tim Hortons", 4.35m, D(2026, 12, 3), SpendingCategory.Dining);
+        var rogers = await Fixture.CreateBillAsync("Rogers", 85m, dueDate: D(2026, 12, 14));
+
+        var join = await BankFiles.PostImportAsync(Client, Asking(account.Id,
+            Decided(ImportDecision.Join, "TIM HORTONS", 5m, D(2026, 12, 3), expenseId: tim.Id, version: tim.Version)));
+        var pay = await BankFiles.PostImportAsync(Client, Asking(account.Id,
+            Decided(ImportDecision.PayBill, "ROGERS", 80m, D(2026, 12, 14), billId: rogers.Id, version: rogers.Version)));
+
+        await AssertChangedAsync(join);
+        await AssertChangedAsync(pay);
+        Assert.Empty(await Fixture.ReadBankRowsAsync());
+        Assert.Single(await Fixture.ReadExpensesAsync());
+        Assert.False((await Fixture.ReadEntityAsync(rogers.Id))!.Paid);
+    }
+
+    [Fact]
+    public async Task A_join_to_the_spending_of_a_bill_an_import_paid_is_refused()
+    {
+        Fixture.Clock.Set(D(2026, 12, 15));
+        var account = await ChequingAsync();
+        var rogers = await Fixture.CreateBillAsync("Rogers", 85m, dueDate: D(2026, 12, 14));
+        await BankFiles.ReadAndImportAsync(Client, account.Id, BankFiles.Chequing);
+        var spending = (await Fixture.ReadExpenseForBillAsync(rogers.Id))!;
+        var rowsBefore = (await Fixture.ReadBankRowsAsync()).Count;
+
+        var response = await BankFiles.PostImportAsync(Client, Asking(account.Id,
+            Decided(ImportDecision.Join, "ROGERS AGAIN", 85m, D(2026, 12, 14), expenseId: spending.Id, version: spending.Version)));
+
+        await AssertChangedAsync(response);
+        Assert.Equal(rowsBefore, (await Fixture.ReadBankRowsAsync()).Count);
+        Assert.Equal(spending.Version, (await Fixture.ReadExpenseForBillAsync(rogers.Id))!.Version);
+    }
+
+    [Fact]
+    public async Task A_bill_an_import_paid_takes_the_bank_rows_date()
+    {
+        Fixture.Clock.Set(D(2026, 12, 20));
+        var account = await ChequingAsync();
+        var rogers = await Fixture.CreateBillAsync("Rogers", 85m, dueDate: D(2026, 12, 14));
+
+        await BankFiles.ReadAndImportAsync(Client, account.Id, BankFiles.Chequing);
+
+        var spending = (await Fixture.ReadExpenseForBillAsync(rogers.Id))!;
+        Assert.Equal(D(2026, 12, 14), spending.Date);
+    }
+
+    [Fact]
+    public async Task A_bill_an_import_paid_from_a_card_takes_the_bank_rows_date_and_is_pending()
+    {
+        Fixture.Clock.Set(D(2026, 12, 28));
+        var account = await CardAsync();
+        var netflix = await Fixture.CreateBillAsync("Netflix", 16.99m, dueDate: D(2026, 12, 22));
+
+        await BankFiles.ReadAndImportAsync(Client, account.Id, BankFiles.Card);
+
+        var spending = (await Fixture.ReadExpenseForBillAsync(netflix.Id))!;
+        Assert.Equal(D(2026, 12, 20), spending.Date);
+        Assert.False(spending.Paid);
+    }
+
     [Fact]
     public async Task Rows_the_preview_would_never_send_are_refused()
     {
@@ -423,6 +579,44 @@ public sealed class ImportTests(PostgresApiFixture fixture) : ApiTestBase(fixtur
         Assert.Equal(HttpStatusCode.BadRequest, tooMany.StatusCode);
         Assert.Equal(ImportMessages.TooLarge, await MessageOf(tooMany));
         Assert.Empty(await Fixture.ReadBankRowsAsync());
+    }
+
+    [Fact]
+    public async Task A_layout_too_big_to_save_is_refused()
+    {
+        var account = await ChequingAsync();
+
+        ImportLayout Layout(int columnCount, string signature) => new()
+        {
+            HasHeader = true,
+            ColumnCount = columnCount,
+            DateColumn = 0,
+            DescriptionColumns = new List<int> { 1 },
+            AmountColumn = 2,
+            Signature = signature,
+        };
+
+        foreach (var layout in new[]
+                 {
+                     Layout(3, new string('a', ImportLimits.MaxSignatureLength + 1)),
+                     Layout(ImportLimits.MaxColumns + 1, "a"),
+                 })
+        {
+            var response = await BankFiles.PostImportAsync(
+                Client, new ImportRequest { AccountId = account.Id, Layout = layout, Rows = new List<ImportRowDecision>() });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(ImportMessages.BadRows, await MessageOf(response));
+        }
+
+        var fine = await BankFiles.PostImportAsync(Client, new ImportRequest
+        {
+            AccountId = account.Id,
+            Layout = Layout(ImportLimits.MaxColumns, new string('a', ImportLimits.MaxSignatureLength)),
+            Rows = new List<ImportRowDecision>(),
+        });
+
+        Assert.Equal(HttpStatusCode.OK, fine.StatusCode);
     }
 
     [Fact]

@@ -48,7 +48,10 @@ public static class BankImporter
             return ImportMessages.TooLarge;
         }
 
-        if (request.Layout is { } layout && !layout.Fits(layout.ColumnCount))
+        if (request.Layout is { } layout
+            && (layout.ColumnCount > ImportLimits.MaxColumns
+                || (layout.Signature?.Length ?? 0) > ImportLimits.MaxSignatureLength
+                || !layout.Fits(layout.ColumnCount)))
         {
             return ImportMessages.BadRows;
         }
@@ -201,7 +204,7 @@ public static class BankImporter
                     break;
 
                 case ImportDecision.PayBill:
-                    bankRow.BillId = await PayBillAsync(db, account.Kind, row, claimedBills, today, ct);
+                    bankRow.BillId = await PayBillAsync(db, account.Kind, row, claimedBills, ct);
                     bankRow.Outcome = BankRowOutcome.PaidBill;
                     billsPaid++;
                     break;
@@ -253,8 +256,12 @@ public static class BankImporter
 
         if (expense is null
             || expense.Version != row.Version
+            || expense.Total != row.Amount
             || !claimed.Add(expense.Id)
-            || await db.BankRows.AnyAsync(r => r.ExpenseId == expense.Id, ct))
+
+            // Added or joined by a bank row, or made by a bill a bank row paid.
+            || await db.BankRows.AnyAsync(
+                r => r.ExpenseId == expense.Id || (expense.BillId != null && r.BillId == expense.BillId), ct))
         {
             throw new ImportRefusedException(accountNotFound: false);
         }
@@ -282,20 +289,22 @@ public static class BankImporter
 
     /// <summary>
     /// Marks the bill paid through the same rules as the bill PUT, so its
-    /// spending is recorded once, as today. From a card it is charged to the
-    /// card, unless it is a bill that pays a card off.
+    /// spending is recorded once, dated the bank row's day. From a card it is
+    /// charged to the card, unless it is a bill that pays a card off.
     /// </summary>
     private static async Task<long> PayBillAsync(
         AppDbContext db,
         AccountKind kind,
         ImportRowDecision row,
         HashSet<long> claimed,
-        DateTime today,
         CancellationToken ct)
     {
         var bill = await db.Bills.SingleOrDefaultAsync(b => b.Id == row.BillId, ct);
 
-        if (bill is null || bill.Version != row.Version || bill.Paid || !claimed.Add(bill.Id))
+        if (bill is null || bill.Version != row.Version
+            || bill.Paid
+            || bill.PaymentDue != row.Amount
+            || !claimed.Add(bill.Id))
         {
             throw new ImportRefusedException(accountNotFound: false);
         }
@@ -308,7 +317,7 @@ public static class BankImporter
         }
 
         bill.Version++;
-        await BillSpending.ReconcileAsync(db, bill, today, ct);
+        await BillSpending.ReconcileAsync(db, bill, Day(row.Date), ct);
 
         return bill.Id;
     }
