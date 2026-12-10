@@ -20,7 +20,7 @@
 
             <div class="modal-header">
                 <h5 class="modal-title">@Title</h5>
-                <button type="button" class="btn-close" aria-label="Close" disabled="@_busy" @onclick="CloseAsync"></button>
+                <button type="button" class="btn-close" aria-label="Close" @onclick="CloseAsync"></button>
             </div>
 
             <div class="modal-body">
@@ -34,6 +34,14 @@
                             <button type="button" class="btn btn-sm btn-outline-danger mt-2" disabled="@_busy"
                                     @onclick="ReadAgainAsync">
                                 Read again
+                            </button>
+                        }
+                        @if (_step == Step.Choose && !_loadingAccounts && _accounts.Count == 0 && !_addingAccount)
+                        {
+                            @* The first load failed: no account to choose and no form to add one. *@
+                            <button type="button" class="btn btn-sm btn-outline-danger mt-2" disabled="@_busy"
+                                    @onclick="TryLoadAgainAsync">
+                                Try again
                             </button>
                         }
                     </div>
@@ -334,7 +342,7 @@
 
             @* Stays in view: the dialog body scrolls, the footer does not. *@
             <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" disabled="@_busy" @onclick="CloseAsync">
+                <button type="button" class="btn btn-secondary" @onclick="CloseAsync">
                     Cancel
                 </button>
 
@@ -432,6 +440,9 @@
     private List<ImportPreviewRow> _rows = new();
 
     private bool _busy;
+
+    /// <summary>A column, date order or sign choice came in while a read ran.</summary>
+    private bool _readQueued;
     private string? _error;
     private bool _canReadAgain;
 
@@ -511,6 +522,26 @@
         _loadingAccounts = false;
     }
 
+    /// <summary>After a failed first load, which leaves nothing to choose.</summary>
+    private async Task TryLoadAgainAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _loadingAccounts = true;
+
+        try
+        {
+            await LoadAccountsAsync();
+        }
+        finally
+        {
+            _loadingAccounts = false;
+        }
+    }
+
     /// <summary>Loads your accounts, keeping the chosen one when it is still
     /// there. With none, the New account form is open.</summary>
     private async Task LoadAccountsAsync()
@@ -547,7 +578,9 @@
     /// </summary>
     private async Task<ImportResult<T>?> CallAsync<T>(Func<CancellationToken, Task<ImportResult<T>>> call)
     {
-        if (_disposed)
+        // One call at a time: a second tap can arrive before the first has
+        // disabled its button in the browser. Nothing happened, as for null below.
+        if (_busy || _disposed)
         {
             return null;
         }
@@ -596,6 +629,11 @@
 
     private async Task AddAccountAsync()
     {
+        if (_busy)
+        {
+            return;
+        }
+
         var name = _newName.Trim();
 
         if (name.Length is 0 or > ImportLimits.MaxNameLength)
@@ -664,7 +702,7 @@
 
     private async Task RenameAsync()
     {
-        if (Chosen is not { } account)
+        if (_busy || Chosen is not { } account)
         {
             return;
         }
@@ -881,13 +919,27 @@
             return;
         }
 
-        var layout = _reading.Layout.WithRoles(_roles, _order, _moneyOutIsNegative);
-        _layoutProblem = layout is null ? LayoutProblem : null;
-
-        if (layout is not null)
+        // A choice made while a read runs is kept, and read when that one ends,
+        // so the last choice is the last reading.
+        if (_busy)
         {
-            await ReadAsync(layout);
+            _readQueued = true;
+            return;
         }
+
+        do
+        {
+            _readQueued = false;
+
+            var layout = _reading.Layout.WithRoles(_roles, _order, _moneyOutIsNegative);
+            _layoutProblem = layout is null ? LayoutProblem : null;
+
+            if (layout is not null)
+            {
+                await ReadAsync(layout);
+            }
+        }
+        while (_readQueued && !_disposed && _reading is not null);
     }
 
     private void ConfirmLayout()
