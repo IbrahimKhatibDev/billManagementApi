@@ -1,0 +1,96 @@
+using System.Text;
+using BillsMinimalApi.Importing;
+
+namespace BillsMinimalApi.UnitTests;
+
+/// <summary>
+/// Bytes to a table: the encoding, the separator, RFC 4180 quoting, and the
+/// lines a bank puts above the table.
+/// </summary>
+public sealed class CsvTableTests
+{
+    private static CsvTable Read(string text) => CsvTable.Read(Encoding.UTF8.GetBytes(text))!;
+
+    [Theory]
+    [InlineData(',')]
+    [InlineData(';')]
+    [InlineData('\t')]
+    public void Each_separator_is_found(char separator)
+    {
+        var table = Read($"Date{separator}Description{separator}Amount\n2026-12-03{separator}COFFEE{separator}4.35\n");
+
+        Assert.Equal(separator, table.Separator);
+        Assert.Equal(3, table.ColumnCount);
+        Assert.Equal(new[] { "2026-12-03", "COFFEE", "4.35" }, table.Records[1].Fields);
+    }
+
+    [Fact]
+    public void Quoted_fields_keep_separators_quotes_and_line_breaks()
+    {
+        var table = Read(
+            "Date,Description,Amount\r\n"
+            + "2026-12-03,\"SMITH, JOHN \"\"JJ\"\"\",4.35\r\n"
+            + "2026-12-04,\"TWO\r\nLINES\",5.00\r\n"
+            + "2026-12-05,AFTER,6.00\r\n");
+
+        Assert.Equal("SMITH, JOHN \"JJ\"", table.Records[1].Fields[1]);
+        Assert.Equal("TWO\nLINES", table.Records[2].Fields[1]);
+        Assert.Equal(3, table.Records[2].Line);
+        Assert.Equal(5, table.Records[3].Line);
+    }
+
+    [Fact]
+    public void Fields_are_trimmed()
+    {
+        var table = Read("Date , Amount \n 2026-12-03 ,  4.35\n");
+
+        Assert.Equal(new[] { "Date", "Amount" }, table.Records[0].Fields);
+        Assert.Equal(new[] { "2026-12-03", "4.35" }, table.Records[1].Fields);
+    }
+
+    [Fact]
+    public void A_byte_order_mark_is_dropped()
+    {
+        var bytes = Encoding.UTF8.GetPreamble()
+            .Concat(Encoding.UTF8.GetBytes("Date,Amount\n2026-12-03,4.35\n"))
+            .ToArray();
+
+        Assert.Equal("Date", CsvTable.Read(bytes)!.Records[0].Fields[0]);
+    }
+
+    [Fact]
+    public void Bytes_that_are_not_utf8_are_read_as_windows_1252()
+    {
+        var bytes = CodePagesEncodingProvider.Instance.GetEncoding(1252)!.GetBytes("Date;Dépôt\n2026-12-03;4,35\n");
+
+        var table = CsvTable.Read(bytes)!;
+
+        Assert.Equal(';', table.Separator);
+        Assert.Equal("Dépôt", table.Records[0].Fields[1]);
+    }
+
+    [Fact]
+    public void Lines_above_the_table_and_blank_lines_are_skipped()
+    {
+        var table = Read(
+            "Following data is valid as of 20261210093015\n"
+            + "\n"
+            + "Date,Description,Amount\n"
+            + "\n"
+            + "2026-12-03,COFFEE,4.35\n"
+            + "2026-12-04,TEA,3.10\n");
+
+        Assert.Equal(3, table.Records.Count);
+        Assert.Equal("Date", table.Records[0].Fields[0]);
+        Assert.Equal(3, table.Records[0].Line);
+        Assert.Equal(6, table.Records[2].Line);
+    }
+
+    [Fact]
+    public void An_empty_file_or_one_that_is_not_text_has_no_table()
+    {
+        Assert.Null(CsvTable.Read(Array.Empty<byte>()));
+        Assert.Null(CsvTable.Read(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x00, 0x1A }));
+        Assert.Null(CsvTable.Read(Encoding.UTF8.GetBytes("just one line of words\n")));
+    }
+}
