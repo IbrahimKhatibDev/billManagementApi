@@ -356,6 +356,8 @@ Bills live under one base route:
 | `POST` | `/restapi/BillDtos` | 201 + `Location` | 400 |
 | `PUT` | `/restapi/BillDtos/{id}` | 200 | 400, 404, **409** |
 | `DELETE` | `/restapi/BillDtos/{id}` | 204 | 404 |
+| `PUT` | `/restapi/BillDtos/{id}/repeat` | 200 | 400, 404, **409** |
+| `DELETE` | `/restapi/BillDtos/{id}/repeat` | 204 | 404 |
 | `POST` | `/restapi/receipts/read` | 200 + a reading | 400, **429** |
 | `POST` | `/restapi/expenses/{id}/photos` | 201 + photo ids | 400, 404, **409** |
 | `GET` | `/restapi/receipt-photos/{id}` | 200 + the image | 404 |
@@ -365,7 +367,7 @@ Bills live under one base route:
 
 Every `/restapi` row also answers **401** without a bearer token — only
 `/auth/register`, `/auth/login` and the two `/health` routes are anonymous — and
-the three `{id}` routes answer **404** for a bill belonging to somebody else,
+every `{id}` route answers **404** for a bill belonging to somebody else,
 rather than 403. See
 [Ownership is a property of the model](#ownership-is-a-property-of-the-model).
 
@@ -914,6 +916,7 @@ expense commit in one `SaveChanges`:
 | Payee, amount or category edited on a paid bill | The existing one follows; its date is left alone |
 | Marked unpaid, or a card tick added to a paid bill | It is removed |
 | The bill is deleted | It is removed by the foreign-key cascade |
+| Charged to a card (`chargedToCard`) | The expense is Pending (`paid: false`) until it is marked paid with `POST /restapi/expenses/paid`; turning the flag off makes it Paid, turning it on makes it Pending again, and other edits leave it alone |
 
 The decision is a pure function (`Spending/BillSpending.cs`), unit tested without
 a database. Bulk "mark paid" from the Bills page is a series of `PUT`s, so it
@@ -927,6 +930,101 @@ the day the bill was marked paid, and paying late can put it in the wrong month.
 `PUT /restapi/expenses/{id}/date` changes it (any expense, purchase or
 bill-made), using the same `version` check as the full `PUT`, and later edits to
 the bill leave the chosen date alone.
+
+#### Repeating bills
+
+A bill can belong to a **series**, which makes the bill after it. Every bill read
+carries a `repeat` object, or `null` when the bill is in no series or its series
+has stopped:
+
+| Field | Meaning |
+|---|---|
+| `unit` | `0` for weeks, `1` for months. A year is 12 months |
+| `every` | 1 to 4 when the unit is weeks, 1 to 12 when it is months |
+| `paysItself` | The bank pays it, so the app marks each bill paid on its due date |
+| `nextDueDate` | The date of the next bill the series will make. Read-only |
+| `version` | The series' version, which `PUT /{id}/repeat` checks. Read-only |
+
+A bill also carries `chargedToCard`. It cannot be set together with
+`isCardPayment`: a card payment settles purchases that are already in the ledger,
+so both `POST` and `PUT` answer **400** if a request ticks the two.
+
+**`POST /restapi/BillDtos` with `repeat`** creates the bill and starts a series
+from it in one write. Only `unit`, `every` and `paysItself` are read; the other
+two are ignored.
+
+**`PUT /restapi/BillDtos/{id}/repeat`** takes a `RepeatRequest` — `unit`, `every`,
+`paysItself` and `version` — and answers the bill. What it does depends on the
+bill:
+
+- A bill in no series, or in one that has stopped, starts a new series from
+  itself. `version` is not read.
+- A bill in a running series changes that series. `version` must be the series'
+  version from the read, or the answer is **409**. The new schedule and
+  `paysItself` apply from the next bill made; a bill that exists keeps its date.
+  A series that moves from weeks to months takes the day of month it had reached;
+  otherwise it keeps the day it had. A series anchored on the 31st falls on the
+  last day of a shorter month and on the 31st again after it.
+
+**`DELETE /restapi/BillDtos/{id}/repeat`** stops the series. Its unpaid bills due
+after today are removed; paid and late ones stay, and an unpaid bill has no
+expense, so the ledger does not change. Stopping a bill that does not repeat is
+not an error: it answers **204** and does nothing.
+
+**Catch-up.** There is no background job. An endpoint filter runs before every
+`GET` under `/restapi/BillDtos` and `/restapi/expenses`, so the Bills page, the
+dashboard, Spending and Reports all see repeating bills up to date. Most reads
+find nothing to do, and one query is all they cost. When there is work, it runs in
+one transaction, behind `pg_advisory_xact_lock` keyed on the user, so the
+dashboard's several simultaneous reads make each bill once: the first does the
+work and the rest wait, then find nothing left. For each series whose last date
+has come, it makes a bill for every date up to today and for the first date after
+it, copying the latest bill's payee, amount, category and card flags — so a rent
+increase is one edit to the latest bill. A bill you moved onto a date already
+stands for it, and a unique index on the series and the due date refuses two. A
+series left with no bill has nothing to copy and ends.
+
+If catch-up fails, the transaction rolls back and the read is answered without
+it; the next read tries again. The log line is fixed text plus the exception. It
+carries no payee, amount or series id.
+
+**Autopay.** In a series that `paysItself`, an unpaid bill is marked paid by the
+first catch-up on or after its due date, and its expense is dated that **due
+date**, not the day the app was opened. A bill made for a date that has already
+come is paid when it is made. `autoPaidThrough` on the series is the last day
+autopay has covered, which is what keeps a bill you mark unpaid unpaid. A series
+starts with it at yesterday, so a bill that is already late when the series
+starts stays for you to tick off; turning Pays itself on later does the same.
+
+**Moving the latest bill.** A `PUT` that changes the due date of the series'
+latest bill moves the series: the next bill is made one step after the new date,
+on its day of the month. A date more than a year back is refused as below.
+Moving any other bill moves only that bill, and a date the series already has a
+bill on answers **409** with the date message below.
+
+**The one-year limit.** A series never reaches back more than a year. Starting
+one from a bill due before `today.AddYears(-1)`, or moving its latest bill there,
+answers **400**; otherwise a typo of a year could make hundreds of bills.
+
+**Invalid schedules** are refused in code as well as by validation:
+`RepeatSchedule.DatesToCreate` throws `InvalidOperationException` for one, since
+an `every` of 0 or less would never move the date forward.
+
+The refusals are plain strings in `BillMessages`, in `BillsMinimalApi.Contracts`,
+so the web app can tell a date clash from a stale version, which are both **409**:
+
+| Constant | Status | Text |
+|---|---|---|
+| `Changed` | 409 | The data has changed since your last read. |
+| `InvalidSchedule` | 400 | Choose how often it repeats: every 1 to 4 weeks, or every 1 to 12 months. |
+| `TooOld` | 400 | A repeating bill can't go back more than a year. |
+| `BothCardFlags` | 400 | A credit card payment can't also be charged to a card. |
+| `DateTaken` | 409 | This series already has a bill on that date. |
+
+"Today" is the UTC date, as everywhere else here, until the Hosting project sets
+a time zone. One known limit, left open: a bill due in December of year 9999
+that repeats monthly answers **500**, because the `nextDueDate` it reports would
+fall in year 10000.
 
 #### Migrations
 
@@ -970,12 +1068,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-728 tests across two projects, split by what they need to run:
+862 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 432 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 296 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 526 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 336 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1002,7 +1100,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-296 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+336 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their

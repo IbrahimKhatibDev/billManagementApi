@@ -122,6 +122,16 @@ The box at the top takes a bill as a line of text — `Verizon 89.20 fri` — an
 a misread costs a keystroke rather than a row to hunt down. The modal survives
 only for a bill you are entering from scratch.
 
+**Repeating bills.** End the line with how often it comes back — `Rent 1850 1st monthly`,
+`Gym 25 fri every 2 weeks`, `Insurance 640 15 mar yearly` — or tap a row's ↻ button. A
+repeating bill makes its next one the next time the app is used, copying the latest bill's
+payee, amount and category, so a rent increase is one edit. A bill that **pays itself** is
+marked paid on its due date, with its spending dated that day; one you pay yourself shows up
+unpaid as before. **Charged to a card** keeps a bill's spending pending until you pay the card.
+Stopping a series removes the bills it made ahead of time and keeps the rest.
+
+<img src="docs/screenshots/repeat-sheet-phone.png" width="300" alt="The repeat sheet on a phone: Repeats every month, Pays itself ticked, and the date of the next bill">
+
 Selecting rows raises a bulk bar above the list, which marks the lot paid in one
 call:
 
@@ -297,9 +307,9 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-728 tests in two projects, split by what they need to run:
+862 tests in two projects, split by what they need to run:
 
-**296 integration tests** covering the full API surface — CRUD, optimistic
+**336 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
 report aggregates, the expense routes, receipt photos and their four-photo cap, reading a receipt through a stand-in for the model, the per-user read limit, changing the date of an expense a bill
@@ -310,7 +320,7 @@ without a token, and one user getting **404** rather than 403 on another user's
 bill for GET, PUT and DELETE alike. 403 would confirm the bill exists, which is a
 thing user B should not be able to learn.
 
-**432 unit tests** over the arithmetic underneath it: the report date presets,
+**526 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category

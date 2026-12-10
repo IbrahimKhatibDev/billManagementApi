@@ -3980,3 +3980,23 @@ the spec's addendum in Task 8.
   is the schedule as saved. A change made in the sheet shows after Save.
 - **`BillRepeat`, not `BillRepeatDto`** (Task 1). The type lives in Contracts, so the web app
   reads and sends the same class. The API's DTOs are the only ones named `…Dto`.
+
+## Live check results
+
+Run at 390×844 against `docker compose up --build -d`, with the web app at http://localhost:5254 (the
+stack serves that port, not 8080), on a throwaway account. All seven checks passed.
+
+1. **The Repeats chip.** "Rent 1850 1st monthly" added Rent, $1,850.00, due 1 Jan 2027, Every month; the row's ↻ is lit.
+2. **Starting a series from an old bill.** Netflix 16.99 due 10 Sep 2026, every month, Pays itself: September is Late, October, November and December are Paid, and 10 Jan 2027 reads "pays itself"; Spending has the October, November and December expenses, "from bill", each in its own month.
+3. **The sheet on a plain bill.** Phone 65 due 10 Oct 2026: the preview read "Adds 3 bills: 10 Nov 2026, 10 Dec 2026, 10 Jan 2027" and the toast "Phone repeats every month."; changing it to every 2 months gave the toast "Phone repeats every 2 months." and the preview "Next new bill: 10 Feb 2027".
+4. **Charged to a card.** Ticked on the paid Netflix bill, October's expense turned Pending ($16.99, 1 on credit); "Paid?" cleared it.
+5. **Stop repeating.** The confirmation text matched verbatim; the upcoming Rent was gone, and Phone kept its October and November (Late) and 10 Dec (today) bills, all with ↻ unlit.
+6. **Layout.** The row's second line (date, pill, ↻ and bin) fits at 390px without wrapping.
+7. **No errors.** `docker compose logs api` had no line matching `exception` or `fail`.
+
+Screenshot: `docs/screenshots/repeat-sheet-phone.png` (the repeat sheet for "Maple Grove Hydro", 84.20,
+every month, Pays itself; it saved as "Maple Grove Hydro repeats every month."). The stack was then
+taken down with `docker compose down`.
+
+During the check the owner asked for the add box's Repeats chip to match the other chips; that is
+commit e14cbd7.

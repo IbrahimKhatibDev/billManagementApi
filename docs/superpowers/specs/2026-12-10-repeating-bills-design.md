@@ -455,3 +455,47 @@ below is a test:
 - Reminders or notifications.
 - Matching autopaid bills against bank transactions: that may come with bank CSV import.
 - The time zone used for "today": the Hosting project.
+
+## Decisions made while building (2026-12-10)
+
+Building the plan settled some things the spec left open and corrected others. These override the
+sections above where they differ.
+
+- **`SetNull`, not `Restrict`.** The foreign key from bills to series is `SetNull`. Deleting a user
+  cascades to both tables in one statement, and `ON DELETE RESTRICT` is checked at once, so it could
+  refuse that. The app never deletes a series itself, so `SetNull` changes nothing in normal use.
+- **The catch-up log carries no series id.** The failure is caught around the whole catch-up, and the
+  message is fixed: it logs that text with the exception. No payee or amount is logged, which is the
+  spec's actual rule.
+- **The wording on rows.** The " · pays itself" suffix joins the row's existing relative text, so it
+  reads "due today · pays itself" and "in 3 days · pays itself", and "pays itself" alone more than a
+  week out.
+- **The preview for a series that already exists** shows the server's `nextDueDate`, which is the
+  schedule as saved. A change made in the sheet shows after Save.
+- **The type's name.** The spec's `BillRepeatDto` is `BillRepeat` in Contracts, so the web app reads
+  and sends the same class. The API's DTOs are the only ones named `…Dto`.
+- **The messages.** The refusals live in `BillMessages` in Contracts, so the web app can tell a date
+  clash from a stale version: both are a 409, but reloading fixes only the second.
+- **Invalid schedules are refused in code, not only by validation** (owner's decision). A schedule
+  with `every` of 0 or less would never move the date forward, so `RepeatSchedule.DatesToCreate`
+  would loop forever. It now throws `InvalidOperationException` for an invalid schedule, and the
+  preview (`RepeatPreview.Starting`) answers `BillMessages.InvalidSchedule` first. The routes still
+  check `IsValid()` and answer 400.
+- **The parallel catch-up test can see a missing lock** (owner's decision). The catch-up filter hides
+  failures from the response, so the test could not tell. It now captures the API's logs
+  (`tests/BillsMinimalApi.Tests/CapturedLogs.cs` wraps the host's `ILoggerFactory`, because Serilog
+  ignores `AddProvider`) and asserts that no catch-up failure was logged. The same change added tests
+  for a 409 on a stale save after autopay, for a failing catch-up that still answers the read, and
+  for catch-up running again in the un-paid test, and the request's cancellation token now reaches
+  `ExecuteAsync`. Without the lock the test fails on a cold run; it can pass on a warm one, so it is
+  a strong signal rather than a proof.
+- **A gap in the plan, fixed in Task 6.** The web app's `BillService.MarkManyPaidAsync` copied bills
+  field by field without `ChargedToCard`, so marking several bills paid at once would have cleared
+  the flag and recorded the spending as Paid. It now carries the flag.
+- **The Repeats chip** (owner's decision during the live check). In the add box it wears the same
+  outlined pill as the payee, amount and date chips. It still drops to its own line at 390px, because
+  a native select is as wide as its longest option.
+- **Known, left open.** A bill due in December of year 9999 that repeats monthly answers 500, because
+  the `nextDueDate` it reports would fall in year 10000. Catch-up near `DateTime.MaxValue` fails the
+  same way, and is caught and logged. The integration test that needs a far-future bill uses
+  November 9999. An upper bound on dates belongs with the amount caps in the Hosting project.
