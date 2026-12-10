@@ -12,11 +12,16 @@ public sealed record CsvRecord(int Line, IReadOnlyList<string> Fields);
 /// <item>Text is UTF-8, with or without a byte-order mark, or else Windows-1252,
 /// which is how French accents often arrive.</item>
 /// <item>The separator is whichever of comma, semicolon and tab gives the
-/// longest table; a comma when two tie.</item>
+/// table with the most records less the lines set aside; a comma when two
+/// tie.</item>
 /// <item>Fields may be quoted as RFC 4180 has it, with "" for a quote.</item>
-/// <item>A bank may put lines above the table (BMO does), so the table is the
-/// records from the first one after which every record has as many fields as
-/// the last, and at least two. Blank lines are ignored.</item>
+/// <item>A bank may put lines above the table (BMO does). The table's width is
+/// the field count of the longest run of consecutive records with the same
+/// count, of at least two fields; the later run wins a tie. The table starts at
+/// the first run of that width with at least two records (or at the longest run
+/// when it has one), and lines above it are ignored. After that, a record of
+/// another width is not part of the table: it is set aside, and reading carries
+/// on. Blank lines are ignored.</item>
 /// </list>
 /// </summary>
 public sealed class CsvTable
@@ -29,10 +34,11 @@ public sealed class CsvTable
     private static readonly Encoding Windows1252 =
         CodePagesEncodingProvider.Instance.GetEncoding(1252) ?? Encoding.Latin1;
 
-    private CsvTable(char separator, IReadOnlyList<CsvRecord> records)
+    private CsvTable(char separator, IReadOnlyList<CsvRecord> records, IReadOnlyList<int> setAside)
     {
         Separator = separator;
         Records = records;
+        SetAside = setAside;
     }
 
     public char Separator { get; }
@@ -40,6 +46,10 @@ public sealed class CsvTable
     /// <summary>The table's records, a header included. Each has
     /// <see cref="ColumnCount"/> fields.</summary>
     public IReadOnlyList<CsvRecord> Records { get; }
+
+    /// <summary>The lines inside the table with a different number of fields,
+    /// which the preview lists under "Couldn't read".</summary>
+    public IReadOnlyList<int> SetAside { get; }
 
     public int ColumnCount => Records[0].Fields.Count;
 
@@ -53,14 +63,17 @@ public sealed class CsvTable
         }
 
         CsvTable? best = null;
+        var bestScore = 0;
 
         foreach (var separator in Separators)
         {
-            var table = TableOf(Parse(text, separator));
+            var (records, setAside) = TableOf(Parse(text, separator));
+            var score = records.Count - setAside.Count;
 
-            if (table.Count > 0 && (best is null || table.Count > best.Records.Count))
+            if (records.Count > 0 && (best is null || score > bestScore))
             {
-                best = new CsvTable(separator, table);
+                best = new CsvTable(separator, records, setAside);
+                bestScore = score;
             }
         }
 
@@ -88,7 +101,7 @@ public sealed class CsvTable
         }
 
         // A byte-order mark decodes as U+FEFF at the start.
-        return text.TrimStart('﻿');
+        return text.TrimStart('\uFEFF');
     }
 
     private static List<CsvRecord> Parse(string text, char separator)
@@ -202,21 +215,59 @@ public sealed class CsvTable
         return records;
     }
 
-    private static List<CsvRecord> TableOf(List<CsvRecord> records)
+    private static (List<CsvRecord> Records, List<int> SetAside) TableOf(List<CsvRecord> records)
     {
-        if (records.Count == 0 || records[^1].Fields.Count < 2)
+        var runs = new List<(int Start, int Length, int Width)>();
+
+        for (var i = 0; i < records.Count; i++)
         {
-            return new List<CsvRecord>();
+            var width = records[i].Fields.Count;
+
+            if (runs.Count > 0 && runs[^1].Width == width)
+            {
+                runs[^1] = runs[^1] with { Length = runs[^1].Length + 1 };
+            }
+            else
+            {
+                runs.Add((i, 1, width));
+            }
         }
 
-        var width = records[^1].Fields.Count;
-        var start = records.Count - 1;
+        // The longest run of at least two fields; the later one wins a tie.
+        var longest = default((int Start, int Length, int Width)?);
 
-        while (start > 0 && records[start - 1].Fields.Count == width)
+        foreach (var run in runs)
         {
-            start--;
+            if (run.Width >= 2 && (longest is null || run.Length >= longest.Value.Length))
+            {
+                longest = run;
+            }
         }
 
-        return records.GetRange(start, records.Count - start);
+        if (longest is not { } widest)
+        {
+            return (new List<CsvRecord>(), new List<int>());
+        }
+
+        var start = widest.Length >= 2
+            ? runs.First(r => r.Width == widest.Width && r.Length >= 2).Start
+            : widest.Start;
+
+        var table = new List<CsvRecord>();
+        var setAside = new List<int>();
+
+        for (var i = start; i < records.Count; i++)
+        {
+            if (records[i].Fields.Count == widest.Width)
+            {
+                table.Add(records[i]);
+            }
+            else
+            {
+                setAside.Add(records[i].Line);
+            }
+        }
+
+        return (table, setAside);
     }
 }

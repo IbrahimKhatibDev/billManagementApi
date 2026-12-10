@@ -51,8 +51,8 @@ public static class ImportValues
         s = s.Replace("CAD", string.Empty, StringComparison.OrdinalIgnoreCase)
             .Replace("$", string.Empty)
             .Replace(" ", string.Empty)
-            .Replace(" ", string.Empty)
-            .Replace(" ", string.Empty);
+            .Replace("\u00A0", string.Empty)
+            .Replace("\u202F", string.Empty);
 
         if (s.EndsWith('-'))
         {

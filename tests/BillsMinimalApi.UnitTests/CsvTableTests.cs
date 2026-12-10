@@ -93,4 +93,63 @@ public sealed class CsvTableTests
         Assert.Null(CsvTable.Read(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x00, 0x1A }));
         Assert.Null(CsvTable.Read(Encoding.UTF8.GetBytes("just one line of words\n")));
     }
+
+    [Fact]
+    public void A_line_with_another_number_of_fields_is_set_aside_and_reading_carries_on()
+    {
+        var table = Read(
+            "Date,Description,Amount\n"
+            + "2026-12-03,COFFEE,4.35\n"
+            + "2026-12-04,SMITH, JOHN,5.00\n"
+            + "2026-12-05,TEA,3.10\n");
+
+        Assert.Equal(',', table.Separator);
+        Assert.Equal(new[] { 1, 2, 4 }, table.Records.Select(r => r.Line));
+        Assert.All(table.Records, r => Assert.Equal(table.ColumnCount, r.Fields.Count));
+        Assert.Equal(new[] { 3 }, table.SetAside);
+    }
+
+    [Fact]
+    public void A_one_field_footer_is_set_aside_and_the_table_still_reads()
+    {
+        var table = Read(
+            "Date,Description,Amount\n"
+            + "2026-12-03,COFFEE,4.35\n"
+            + "2026-12-04,TEA,3.10\n"
+            + "End of report\n");
+
+        Assert.Equal(3, table.Records.Count);
+        Assert.Equal(new[] { 4 }, table.SetAside);
+    }
+
+    [Fact]
+    public void Info_lines_above_the_table_are_dropped_and_not_set_aside()
+    {
+        var table = Read(
+            "Following data is valid as of 20261210093015\n"
+            + "Account,Chequing\n"
+            + "Date,Description,Amount\n"
+            + "2026-12-03,COFFEE,4.35\n"
+            + "2026-12-04,TEA,3.10\n");
+
+        Assert.Equal(new[] { 3, 4, 5 }, table.Records.Select(r => r.Line));
+        Assert.Empty(table.SetAside);
+    }
+
+    [Fact]
+    public void Decimal_commas_in_a_semicolon_file_do_not_make_it_a_comma_file()
+    {
+        var table = Read(
+            "Date;Description;Amount\n"
+            + "2026-12-03;COFFEE;4,35\n"
+            + "2026-12-04;TEA;3,10\n"
+            + "2026-12-05;SMITH, JOHN;5,00\n"
+            + "2026-12-06;BREAD;2,50\n"
+            + "2026-12-07;MILK;1,99\n");
+
+        Assert.Equal(';', table.Separator);
+        Assert.Equal(3, table.ColumnCount);
+        Assert.Equal(6, table.Records.Count);
+        Assert.Empty(table.SetAside);
+    }
 }

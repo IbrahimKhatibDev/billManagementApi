@@ -30,6 +30,17 @@ public sealed class ImportValuesTests
     }
 
     [Theory]
+    [InlineData("1\u00A0234,56", 1234.56)]
+    [InlineData("1\u202F234,56", 1234.56)]
+    [InlineData("-$\u00A04.35", -4.35)]
+    [InlineData("\u00A0$1\u202F234.56", 1234.56)]
+    public void Money_reads_with_non_breaking_spaces(string text, double expected)
+    {
+        Assert.True(ImportValues.TryReadMoney(text, out var amount));
+        Assert.Equal((decimal)expected, amount);
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("-")]
     [InlineData("abc")]
