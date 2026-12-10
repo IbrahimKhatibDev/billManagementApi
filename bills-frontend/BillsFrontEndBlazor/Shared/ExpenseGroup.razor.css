@@ -147,6 +147,14 @@ header {
     padding: 0 .5rem;
 }
 
+/* Not a control: it sits under the row's stretched button, so tapping it opens
+   the expense like the rest of the row. */
+.has-receipt {
+    align-items: center;
+    color: var(--accent-text);
+    display: inline-flex;
+}
+
 /* Small to look at, 44px to hit: the ::before pads the target out without
    moving anything. Above the stretched button. */
 .items-toggle,

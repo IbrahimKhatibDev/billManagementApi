@@ -1,0 +1,374 @@
+@using BillsFrontEndBlazor.Models
+@inject ExpenseService Expenses
+@inject ToastService Toasts
+@implements IDisposable
+
+@* The sheet between choosing photos of a receipt and the filled-in form: the
+   photos in order, room to add more or drop one, then Read receipt.
+
+   It renders nothing until it holds a photo. The page's Scan receipt button is
+   an InputFile of the page's own, and hands what was chosen to AddFilesAsync —
+   the sheet cannot hold that button itself, because the button belongs in the
+   page's column and a dialog must sit outside it (see Spending.razor.css).
+
+   Photos are shrunk in the browser before they come here, by Blazor's own
+   RequestImageFileAsync: about 1,600px for reading and storing, about 240px to
+   show. That is the framework's script, not one of ours, and it also turns an
+   iPhone's HEIC into a JPEG.
+
+   Full screen on a phone, a centred dialog when there is room — the same
+   Bootstrap classes, driven the same way, as ExpenseForm. *@
+@if (_photos.Count > 0 || _loading)
+{
+    <div class="modal fade show d-block" tabindex="-1" role="dialog" aria-label="Scan receipt"
+         style="background-color: var(--scrim);">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+            <div class="modal-content">
+
+                <div class="modal-header">
+                    <h5 class="modal-title">Scan receipt</h5>
+                    <button type="button" class="btn-close" aria-label="Close" disabled="@_reading" @onclick="Cancel"></button>
+                </div>
+
+                <div class="modal-body">
+
+                    <ul class="photos">
+                        @for (var i = 0; i < _photos.Count; i++)
+                        {
+                            var photo = _photos[i];
+                            var number = i + 1;
+
+                            <li @key="photo">
+                                <img src="@photo.ThumbnailUrl" alt="Photo @number of the receipt" />
+                                <button type="button" class="drop" aria-label="Remove photo @number"
+                                        disabled="@Busy" @onclick="@(() => Remove(photo))">
+                                    <Icon Name="x" Size="16" />
+                                </button>
+                            </li>
+                        }
+
+                        @if (_loading)
+                        {
+                            <li class="pending" role="status" aria-label="Preparing photo">
+                                <span class="spinner-border spinner-border-sm"></span>
+                            </li>
+                        }
+                    </ul>
+
+                    @* Gone while reading, and once there are four. No capture
+                       attribute on purpose: with it a phone goes straight to
+                       the camera, without it the phone offers Take Photo or
+                       Photo Library — and a screenshot of an e-receipt is in
+                       the library. *@
+                    @if (_photos.Count < MaxPhotos && !_reading)
+                    {
+                        <label class="another @(_loading ? "is-disabled" : null)">
+                            <Icon Name="plus" Size="14" Class="me-1" />
+                            Add another photo
+                            <InputFile @key="_inputKey" class="visually-hidden" accept="image/*" multiple
+                                       disabled="@_loading" OnChange="AddFilesAsync" />
+                        </label>
+                    }
+
+                    @if (_reading)
+                    {
+                        <p class="status" role="status">
+                            <span class="spinner-border spinner-border-sm me-2"></span>
+                            Reading your receipt…
+                        </p>
+                    }
+                    else
+                    {
+                        <p class="hint">
+                            A long receipt can take up to @MaxPhotos photos. Keep them in order, top to bottom.
+                        </p>
+                    }
+
+                </div>
+
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" disabled="@_reading" @onclick="Cancel">
+                        Cancel
+                    </button>
+                    <button type="button" class="btn btn-primary" disabled="@(Busy || _photos.Count == 0)"
+                            @onclick="ReadReceiptAsync">
+                        Read receipt
+                    </button>
+                </div>
+
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>As many photos as one receipt may have — the API's limit.</summary>
+    public const int MaxPhotos = 4;
+
+    /// <summary>The long side of the image that is read and stored. Enough for
+    /// small print, and a JPEG of a few hundred kilobytes.</summary>
+    private const int UploadEdge = 1600;
+
+    private const int ThumbnailEdge = 240;
+
+    /// <summary>The API's limit per photo. A 1,600px JPEG is nowhere near it.</summary>
+    private const long MaxUploadBytes = 5 * 1024 * 1024;
+
+    private const long MaxThumbnailBytes = 512 * 1024;
+
+    /// <summary>
+    /// How long the browser gets to shrink one photo. RequestImageFileAsync
+    /// never answers at all for a file the browser cannot decode, so without
+    /// this a bad file would leave the sheet preparing it for ever.
+    /// </summary>
+    private static readonly TimeSpan ShrinkTimeout = TimeSpan.FromSeconds(30);
+
+    private readonly List<ScannedPhoto> _photos = new();
+
+    /// <summary>Chosen files are being shrunk and brought over.</summary>
+    private bool _loading;
+
+    /// <summary>The API has the photos and the model is reading them.</summary>
+    private bool _reading;
+
+    /// <summary>Changing it replaces the file input, which is the only way to
+    /// empty one: otherwise choosing the same photo twice fires no change.</summary>
+    private int _inputKey;
+
+    /// <summary>Cancelled when the user taps Cancel or × while photos are being
+    /// prepared. A new one for each batch of files; null between batches.</summary>
+    private CancellationTokenSource? _batch;
+
+    /// <summary>Lives as long as the component. Cancelled when it is disposed
+    /// (the tab closed), so a receipt read that is still running is not left
+    /// to be paid for.</summary>
+    private readonly CancellationTokenSource _lifetime = new();
+
+    private bool _disposed;
+
+    private bool Busy => _loading || _reading;
+
+    /// <summary>The photos and what was read from them — or, when the receipt
+    /// could not be read, a reading that says so. The sheet has already closed
+    /// itself when this fires.</summary>
+    [Parameter]
+    public EventCallback<ReceiptScan> OnScanned { get; set; }
+
+    /// <summary>
+    /// Takes the files of an InputFile's change event: the page's Scan receipt
+    /// button calls this, and so does Add another photo. Photos past the
+    /// fourth are left out, with a toast saying so.
+    /// </summary>
+    public async Task AddFilesAsync(InputFileChangeEventArgs e)
+    {
+        if (Busy || e.FileCount == 0)
+        {
+            return;
+        }
+
+        var room = MaxPhotos - _photos.Count;
+
+        // GetMultipleFiles throws when more files were chosen than it is told
+        // to expect, so it is told to expect them all and the extra are skipped.
+        var files = e.GetMultipleFiles(e.FileCount);
+
+        _loading = true;
+        StateHasChanged();
+
+        var failed = 0;
+
+        using var batch = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _batch = batch;
+        var token = batch.Token;
+
+        try
+        {
+            foreach (var file in files.Take(room))
+            {
+                var photo = await LoadAsync(file, token);
+
+                // Cancel was tapped (or the tab closed): whatever the file was
+                // doing, it is not wanted now, and it is not a failure.
+                if (token.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                if (photo is not null)
+                {
+                    _photos.Add(photo);
+                    StateHasChanged();
+                }
+                else
+                {
+                    failed++;
+                }
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone; there is no one to tell.
+            return;
+        }
+        finally
+        {
+            if (ReferenceEquals(_batch, batch))
+            {
+                _batch = null;
+            }
+
+            _loading = false;
+            _inputKey++;
+
+            if (!_disposed)
+            {
+                StateHasChanged();
+            }
+        }
+
+        if (token.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (failed > 0)
+        {
+            Toasts.ShowError(failed == 1
+                ? "One photo could not be opened. Try a JPEG or PNG."
+                : $"{failed} photos could not be opened. Try JPEG or PNG.");
+        }
+
+        if (files.Count > room)
+        {
+            Toasts.ShowInfo($"A receipt can have up to {MaxPhotos} photos — the extra ones were left out.");
+        }
+    }
+
+    /// <summary>One chosen file as a photo ready to send, or null when the
+    /// browser could not make an image of it.</summary>
+    private static async Task<ScannedPhoto?> LoadAsync(IBrowserFile file, CancellationToken token)
+    {
+        try
+        {
+            var upload = await file.RequestImageFileAsync("image/jpeg", UploadEdge, UploadEdge)
+                .AsTask().WaitAsync(ShrinkTimeout, token);
+            var thumbnail = await file.RequestImageFileAsync("image/jpeg", ThumbnailEdge, ThumbnailEdge)
+                .AsTask().WaitAsync(ShrinkTimeout, token);
+
+            var bytes = await ReadBytesAsync(upload, MaxUploadBytes, token);
+            var thumbnailBytes = await ReadBytesAsync(thumbnail, MaxThumbnailBytes, token);
+
+            if (bytes.Length == 0 || thumbnailBytes.Length == 0)
+            {
+                return null;
+            }
+
+            return new ScannedPhoto(
+                "image/jpeg",
+                bytes,
+                "data:image/jpeg;base64," + Convert.ToBase64String(thumbnailBytes));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // The batch was cancelled; the caller sees the token and stops quietly.
+            return null;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone. Let the batch end; it will not toast.
+            throw;
+        }
+        catch (Exception)
+        {
+            // Deliberately broad: these are the user's own files, and the browser
+            // or the stream may fail on them in any way — not an image it can
+            // decode, larger than the limit even after shrinking, the connection
+            // dropped mid-transfer, a disposed stream. One bad file is skipped
+            // with a toast; it must never escape and take the circuit down.
+            return null;
+        }
+    }
+
+    private static async Task<byte[]> ReadBytesAsync(IBrowserFile file, long maxBytes, CancellationToken token)
+    {
+        await using var stream = file.OpenReadStream(maxBytes, token);
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, token);
+        return buffer.ToArray();
+    }
+
+    // A void method rather than an inline List.Remove: Remove returns bool, and
+    // a bool-returning lambda leaves @onclick's delegate overloads ambiguous.
+    private void Remove(ScannedPhoto photo)
+    {
+        if (!Busy)
+        {
+            _photos.Remove(photo);
+        }
+    }
+
+    /// <summary>Nothing was sent anywhere, so there is nothing to undo. Photos
+    /// still being prepared are abandoned, not added back as they finish.</summary>
+    private void Cancel()
+    {
+        if (!_reading)
+        {
+            _batch?.Cancel();
+            _photos.Clear();
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _batch?.Cancel();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+
+    private async Task ReadReceiptAsync()
+    {
+        if (Busy || _photos.Count == 0)
+        {
+            return;
+        }
+
+        _reading = true;
+
+        ReceiptReadResult result;
+        var token = _lifetime.Token;
+
+        try
+        {
+            result = await Expenses.ReadReceiptAsync(_photos.ToList(), token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // The component was disposed (the tab closed) mid-read: nobody is
+            // left to show anything to.
+            return;
+        }
+        finally
+        {
+            _reading = false;
+        }
+
+        if (_disposed)
+        {
+            return;
+        }
+
+        // Over the hourly limit, or the API could not be reached: the sheet
+        // stays open with its photos, so trying again is one tap.
+        if (result.Reading is not { } reading)
+        {
+            Toasts.ShowError(result.ToMessage());
+            return;
+        }
+
+        var scan = new ReceiptScan(_photos.ToList(), reading);
+        _photos.Clear();
+
+        await OnScanned.InvokeAsync(scan);
+    }
+}

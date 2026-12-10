@@ -356,6 +356,10 @@ Bills live under one base route:
 | `POST` | `/restapi/BillDtos` | 201 + `Location` | 400 |
 | `PUT` | `/restapi/BillDtos/{id}` | 200 | 400, 404, **409** |
 | `DELETE` | `/restapi/BillDtos/{id}` | 204 | 404 |
+| `POST` | `/restapi/receipts/read` | 200 + a reading | 400, **429** |
+| `POST` | `/restapi/expenses/{id}/photos` | 201 + photo ids | 400, 404, **409** |
+| `GET` | `/restapi/receipt-photos/{id}` | 200 + the image | 404 |
+| `DELETE` | `/restapi/receipt-photos/{id}` | 204 | 404 |
 | `GET` | `/health/live` | 200 | — |
 | `GET` | `/health/ready` | 200 | 503, **429** |
 
@@ -494,7 +498,7 @@ otherwise.
 
 ### Rate limiting
 
-Three limits, because sign-in, the readiness probe and everything else are not
+Four limits, because sign-in, the readiness probe, reading a receipt and everything else are not
 the same problem:
 
 | Limit | Applies to | Budget | Shape |
@@ -502,6 +506,7 @@ the same problem:
 | `RateLimiting:Auth` | `/auth/login`, `/auth/register` | 10 / minute | sliding window, 6 segments |
 | `RateLimiting:Ready` | `/health/ready` | 60 / minute | fixed window |
 | `RateLimiting:Global` | everything else | 300 / minute | fixed window |
+| `RateLimiting:ReceiptReads` | `POST /restapi/receipts/read` | 30 / hour **per user** | fixed window |
 
 Ten a minute is generous for a person mistyping a password and hopeless for
 anything working through a list. Three hundred is far above what using the app
@@ -511,6 +516,16 @@ prober asks for — Docker's default healthcheck interval is 30 seconds,
 Kubernetes' readiness probe 10 — so no real orchestrator can meet it, while a
 script pointed at the endpoint stops being able to open database connections
 faster than one a second.
+
+Reading a receipt is the one request here that costs money — a few cents to the
+model each time — so it is counted per signed-in user rather than per address,
+and by the hour. It is also the one limit that is not a rate-limiter policy. The
+limiter middleware runs before authentication, so that a flood is refused before
+any token is validated, which means it cannot know who is asking;
+`ReceiptReadLimitFilter` is an endpoint filter that runs after authorization and
+asks `ReceiptReadLimiter` for a permit under the user's id. The answer over the
+limit is the same 429 problem document, and the general limit still applies on
+top.
 
 The sign-in limiter slides and the general one does not, which is the whole
 difference between the two: a fixed window lets a caller spend a full budget at
@@ -809,6 +824,73 @@ zero, `category` must be a defined category, and there are at most 200 items,
 each with a required `name` of at most 255 characters. An item's `amount` may be
 negative, for a coupon or a discount line.
 
+#### Receipts
+
+A receipt becomes an ordinary purchase, in two steps that do not depend on each
+other: **read** the photos, then — once the expense has been saved the usual
+way — **store** them on it.
+
+| Method | Route | What it does |
+|---|---|---|
+| `POST` | `/restapi/receipts/read` | Multipart, field `photos`, 1–4 images. Asks the model to read them as one receipt. Stores nothing. 200 with a reading |
+| `POST` | `/restapi/expenses/{id}/photos` | Multipart, field `photos`, 1–4 images. Stores them on the expense; 201 with all of the expense's photo ids |
+| `GET` | `/restapi/receipt-photos/{id}` | The image, with its content type and `Cache-Control: private, no-cache` |
+| `DELETE` | `/restapi/receipt-photos/{id}` | 204 |
+
+Both upload routes apply the same rules and answer 400 with a sentence saying
+which one failed: 1–4 files, each `image/jpeg`, `image/png` or `image/webp`, none
+empty, none over 5 MB. An expense holds at most 4 photos in all. Photos go on
+purchases: an expense a bill recorded answers **409**. Somebody else's expense or
+photo is **404**. Every expense the API returns carries `photoIds`; it is
+read-only, and ignored on `POST` and `PUT`.
+
+**The reading** is always a 200 once the photos pass those rules — a receipt
+that could not be read is an answer, not an error:
+
+```json
+{ "readable": true, "merchant": "Corner Grocery", "date": "2026-12-03T00:00:00Z", "total": 47.49,
+  "category": 1, "items": [ { "name": "Whole milk", "amount": 3.49 }, { "name": "Coupon", "amount": -1.00 } ],
+  "note": null,
+  "possibleDuplicates": [ { "id": 41, "merchant": "Corner Grocery", "date": "2026-12-03T00:00:00Z", "total": 47.49 } ] }
+```
+
+`readable` is false when the model could not be used, or read no store, no total
+and no items; `note` then says why ("Couldn't read this receipt.", "Receipt
+reading isn't set up on this server."). `merchant` is trimmed to 255 characters,
+`date` is UTC midnight — and when the receipt's numbers could be day/month or month/day (Canadian receipts use both), the model says so and the server takes the reading on or before today that is nearest to it, and when both readings are possible it says so in `note` ('The date could also be 2 Jan 2026 — check it.'), `total` and every item's `amount` are rounded to cents and always carry two decimal places, `total` is null below 0.01,
+`category` is `Other` when it was not one of the thirteen, and `items` are capped
+at 200 with unnamed lines dropped and discounts negative.
+`possibleDuplicates` is up to three of your expenses with the same total dated
+within three days either side, newest first, and is empty unless both a date and
+a total were read. It is a warning for the client to show; nothing is refused.
+
+**The model** sits behind `IReceiptReader`. `ClaudeReceiptReader` sends one
+Messages request through Anthropic's C# SDK — the photos in order, then the
+instructions — with the answer constrained by a JSON schema whose category is an
+enum of the thirteen names, so the reply always parses. It runs at low effort
+with a 60-second deadline over the whole call. A refusal, a timeout, an API error
+and a missing key all come back as `readable: false`. `ReceiptReadings.FromRaw`,
+in `BillsMinimalApi.Contracts`, is what turns the model's answer into the reading
+above, and it is unit tested there. The log line for a read has the photo count,
+the model, the token counts, the duration and readable or not — never anything
+the receipt said.
+
+**Configuration.**
+
+| Setting | Where | Default |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | the environment only — never `appsettings.json` | none: reading answers "isn't set up" |
+| `Receipts:Model` | `appsettings.json` | `claude-sonnet-5-5` |
+| `RateLimiting:ReceiptReads` | `appsettings.json` | 30 per 3600 seconds, per user |
+
+`docker-compose.yml` passes `ANTHROPIC_API_KEY` through from your shell.
+
+**Storage.** `ReceiptPhotos` holds the bytes (`bytea`), the content type, a
+position from 1 to 4 that is unique within the expense, and the owner, stamped
+and filtered exactly as an expense's is. It is its own entity rather than part
+of `Expense`, so reading expenses never loads an image, and it is deleted with
+its expense.
+
 #### Categories
 
 `SpendingCategory` is a fixed list: Groceries, Dining, GasTransport, Shopping,
@@ -848,7 +930,7 @@ the bill leave the chosen date alone.
 
 #### Migrations
 
-Two migrations add the ledger:
+Three migrations add the ledger and its receipts:
 
 - **`AddBillCategory`** adds `Category` and `IsCardPayment` to `Bills`. Every
   bill that already exists becomes `Other`, and none is a card payment.
@@ -858,6 +940,8 @@ Two migrations add the ledger:
   bill was actually paid, and it is `Other` because every existing bill is. The
   SQL lives in `Data/ExpenseBackfill.cs` and is skipped for any bill that already
   has an expense.
+- **`AddReceiptPhotos`** creates the `ReceiptPhotos` table and touches no
+  existing row.
 
 The demo seeder runs after the migrations, when there are no bills to backfill,
 so it applies the same rule to the paid bills it creates.
@@ -886,12 +970,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-545 tests across two projects, split by what they need to run:
+728 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 318 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 227 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 432 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 296 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -918,7 +1002,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-227 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+296 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their

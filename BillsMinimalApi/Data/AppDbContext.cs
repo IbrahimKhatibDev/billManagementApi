@@ -21,6 +21,8 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
     public DbSet<Expense> Expenses => Set<Expense>();
 
+    public DbSet<ReceiptPhoto> ReceiptPhotos => Set<ReceiptPhoto>();
+
     // Last line of defence for the Npgsql "timestamp with time zone" rule — see
     // UtcDateTime for what the rule is and why Unspecified is re-stamped rather
     // than converted. The mappers normalise on the way in, so by the time an
@@ -181,6 +183,50 @@ public class AppDbContext : IdentityDbContext<AppUser>
             item.Property(i => i.Amount)
                 .HasColumnType("decimal(18,2)");
         });
+
+        var photo = modelBuilder.Entity<ReceiptPhoto>();
+
+        photo.Property(p => p.OwnerId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        photo.Property(p => p.ContentType)
+            .IsRequired()
+            .HasMaxLength(32);
+
+        // byte[] maps to bytea.
+        photo.Property(p => p.Bytes)
+            .IsRequired();
+
+        photo.Property(p => p.CreateTime)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        // The constraint and the cascade, with no navigation — as for Expense.
+        photo.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(p => p.OwnerId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // No navigation here either, and that is the point of the separate
+        // entity: there is no Expense.Photos for an Include to drag image
+        // bytes through. Deleting an expense deletes its photos at the
+        // database, so it holds however the expense is deleted — including
+        // through its bill.
+        photo.HasOne<Expense>()
+            .WithMany()
+            .HasForeignKey(p => p.ExpenseId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Also the index every "this expense's photos" lookup uses.
+        photo.HasIndex(p => new { p.ExpenseId, p.Position })
+            .IsUnique();
+
+        photo.ToTable(table => table.HasCheckConstraint(
+            "CK_ReceiptPhotos_Position", "\"Position\" BETWEEN 1 AND 4"));
+
+        // The same fail-closed ownership rule as Bills — see the comment there.
+        photo.HasQueryFilter(p => p.OwnerId == _currentUser.Id);
     }
 
     // Every endpoint calls SaveChangesAsync, so overriding only the synchronous
@@ -205,16 +251,24 @@ public class AppDbContext : IdentityDbContext<AppUser>
     {
         var now = DateTime.UtcNow;
 
-        // IAuditedRecord rather than Bill: expenses carry the same server-owned
-        // columns and need exactly the same rules, and one loop is one rule.
-        foreach (var entry in ChangeTracker.Entries<IAuditedRecord>())
+        // IOwnedRecord rather than Bill: expenses and receipt photos carry the
+        // same server-owned columns and need exactly the same rules, and one
+        // loop is one rule. The rows that can be edited are IAuditedRecord as
+        // well, and get a version and an update time on top.
+        foreach (var entry in ChangeTracker.Entries<IOwnedRecord>())
         {
+            var audited = entry.Entity as IAuditedRecord;
+
             if (entry.State == EntityState.Added)
             {
                 entry.Entity.CreateTime = now;
+
                 // Version is server-owned: a new row always starts at 1,
                 // whatever the client sent.
-                entry.Entity.Version = 1;
+                if (audited is not null)
+                {
+                    audited.Version = 1;
+                }
 
                 // Ownership comes from the token, not the request body. The
                 // seeder runs with no current user and assigns OwnerId itself,
@@ -236,12 +290,15 @@ public class AppDbContext : IdentityDbContext<AppUser>
             }
             else if (entry.State == EntityState.Modified)
             {
-                entry.Entity.UpdateTime = now;
+                if (audited is not null)
+                {
+                    audited.UpdateTime = now;
+                }
 
                 // Ownership is immutable. Named by string because the entry is
                 // typed as the interface, and EF resolves the property on the
                 // real entity type either way.
-                entry.Property(nameof(IAuditedRecord.OwnerId)).IsModified = false;
+                entry.Property(nameof(IOwnedRecord.OwnerId)).IsModified = false;
             }
         }
     }

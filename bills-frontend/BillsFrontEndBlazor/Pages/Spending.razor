@@ -32,10 +32,44 @@
         </div>
     }
 
-    <button type="button" class="add" @onclick="OpenNew">
-        <Icon Name="plus" Size="16" Class="me-1" />
-        Add expense
-    </button>
+    @* A scanned receipt whose expense was saved but whose photos were not
+       stored. The photos are still in memory here, so Try again sends only
+       them — the expense exists once, whatever happens. *@
+    @foreach (var pending in _pendingUploads)
+    {
+        <div @key="pending" class="upload-notice" role="alert">
+            <Icon Name="warning" Size="18" />
+            <span class="upload-text">
+                @pending.Merchant was saved, but its @(pending.Photos.Count == 1 ? "photo" : "photos") couldn't be stored.
+            </span>
+            <button type="button" class="ghost" disabled="@_isRetryingUpload"
+                    @onclick="@(() => RetryUploadAsync(pending))">
+                Try again
+            </button>
+            <button type="button" class="ghost" disabled="@_isRetryingUpload"
+                    @onclick="@(() => DiscardUpload(pending))">
+                Discard
+            </button>
+        </div>
+    }
+
+    @* The page's two verbs, side by side. Scan receipt is a label around a
+       file input, so tapping it opens the phone's own chooser — Take Photo or
+       Photo Library — with no script of ours. What is chosen goes to the scan
+       sheet at the foot of this file. *@
+    <div class="actions">
+        <label class="add scan">
+            <Icon Name="camera" Size="16" Class="me-1" />
+            Scan receipt
+            <InputFile @key="_scanInputKey" class="visually-hidden" accept="image/*" multiple
+                       OnChange="OnScanFilesChosenAsync" />
+        </label>
+
+        <button type="button" class="add" @onclick="OpenNew">
+            <Icon Name="plus" Size="16" Class="me-1" />
+            Add expense
+        </button>
+    </div>
 
     <div class="search">
         <Icon Name="magnifying-glass" Size="16" Class="search-icon" />
@@ -174,9 +208,16 @@
                  Saving="@_isSaving"
                  FromBill="@_formFromBill"
                  OnSave="@SaveFormAsync"
+                 ScannedPhotos="@_formPhotos"
+                 Reading="@_formReading"
                  OnCancel="@CloseForm"
-                 OnDelete="@DeleteFormExpenseAsync" />
+                 OnDelete="@DeleteFormExpenseAsync"
+                 OnDeletePhoto="@DeleteFormPhotoAsync" />
 }
+
+@* Always here, and renders nothing until it holds a photo. Outside .spending
+   for the reason the other dialogs are. *@
+<ReceiptScanSheet @ref="_scanSheet" OnScanned="@OpenScanned" />
 
 @* The Bills page's bulk-delete dialog, about expenses. Guarded on the count as
    well, for the reason given there. *@

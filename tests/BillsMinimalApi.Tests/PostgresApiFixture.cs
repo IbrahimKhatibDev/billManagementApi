@@ -4,9 +4,12 @@ using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Receipts;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Testcontainers.PostgreSql;
 
 namespace BillsMinimalApi.Tests;
@@ -57,6 +60,34 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     /// <summary>Identity id of the user behind <see cref="OtherClient"/>.</summary>
     public string OtherOwnerId { get; private set; } = string.Empty;
 
+    public const string UserEmail = "user-a@tests.local";
+
+    public const string OtherUserEmail = "user-b@tests.local";
+
+    /// <summary>Both test accounts' password — public so a test class with a
+    /// host of its own can sign in to it as either of them.</summary>
+    public const string Password = "Test-Password-1";
+
+    /// <summary>
+    /// What the read route is given instead of a model. One instance for the
+    /// whole run, put back to its default by <see cref="ResetAsync"/>.
+    /// </summary>
+    public FakeReceiptReader ReceiptReader { get; } = new();
+
+    /// <summary>
+    /// A host whose receipt reader is <paramref name="reader"/>. Every host the
+    /// suite builds that can reach the read route goes through this, so no
+    /// test calls a model even on a machine with ANTHROPIC_API_KEY set.
+    /// </summary>
+    public static WebApplicationFactory<Program> WithReceiptReader(
+        WebApplicationFactory<Program> factory,
+        IReceiptReader reader) =>
+        factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IReceiptReader>();
+            services.AddSingleton(reader);
+        }));
+
     public async Task InitializeAsync()
     {
         await _container.StartAsync();
@@ -85,8 +116,9 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("RateLimiting__Global__PermitLimit", "1000000");
         Environment.SetEnvironmentVariable("RateLimiting__Auth__PermitLimit", "1000000");
         Environment.SetEnvironmentVariable("RateLimiting__Ready__PermitLimit", "1000000");
+        Environment.SetEnvironmentVariable("RateLimiting__ReceiptReads__PermitLimit", "1000000");
 
-        _factory = new WebApplicationFactory<Program>();
+        _factory = WithReceiptReader(new WebApplicationFactory<Program>(), ReceiptReader);
 
         // Booting the host runs MigrateAsync() and DbSeeder for real, so the
         // migration and the seeder's UTC handling are exercised on every run
@@ -101,8 +133,8 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         // The API signs with a key generated at startup (Development, no
         // Jwt__SigningKey set), which is exactly why the tokens are minted here
         // from the running host instead of being constructed by the test.
-        (Client, OwnerId) = await RegisterAsync("user-a@tests.local");
-        (OtherClient, OtherOwnerId) = await RegisterAsync("user-b@tests.local");
+        (Client, OwnerId) = await RegisterAsync(UserEmail);
+        (OtherClient, OtherOwnerId) = await RegisterAsync(OtherUserEmail);
     }
 
     private async Task<(HttpClient Client, string UserId)> RegisterAsync(string email)
@@ -110,7 +142,7 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         var response = await AnonymousClient.PostAsJsonAsync("/auth/register", new RegisterRequest
         {
             Email = email,
-            Password = "Test-Password-1",
+            Password = Password,
         });
 
         response.EnsureSuccessStatusCode();
@@ -151,19 +183,22 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     /// <para>
     /// The bills and the ledger — the two registered accounts have to outlive
     /// this, or the tokens handed out in <see cref="InitializeAsync"/> would name
-    /// users that no longer exist. All three tables are named explicitly; see the
+    /// users that no longer exist. Every table is named explicitly; see the
     /// comment in the body for why CASCADE is not relied on.
     /// </para>
     /// </summary>
     public async Task ResetAsync()
     {
+        ReceiptReader.Reset();
+
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        // All three named rather than left to CASCADE: Expenses points at Bills,
-        // so CASCADE would empty it anyway, but a reset that only works because
-        // of a foreign key is one refactor away from leaving rows behind.
+        // All four named rather than left to CASCADE: Expenses points at Bills
+        // and ReceiptPhotos at Expenses, so CASCADE would empty them anyway, but
+        // a reset that only works because of a foreign key is one refactor away
+        // from leaving rows behind.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"Bills\", \"Expenses\", \"ExpenseItems\" RESTART IDENTITY CASCADE");
+            "TRUNCATE \"Bills\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\" RESTART IDENTITY CASCADE");
     }
 
     /// <summary>
@@ -244,6 +279,34 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         db.Expenses.AddRange(expenses);
         await db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// Stores receipt photos straight through the DbContext and returns their
+    /// ids in the order given — for arranging photos without the upload route.
+    /// Positions run from 1 in the order given; the owner is the primary test
+    /// user unless told otherwise.
+    /// </summary>
+    public async Task<long[]> SavePhotosAsync(long expenseId, string? ownerId = null, params byte[][] images)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var photos = images
+            .Select((bytes, index) => new ReceiptPhoto
+            {
+                ExpenseId = expenseId,
+                OwnerId = ownerId ?? OwnerId,
+                Position = index + 1,
+                ContentType = "image/jpeg",
+                Bytes = bytes,
+            })
+            .ToList();
+
+        db.ReceiptPhotos.AddRange(photos);
+        await db.SaveChangesAsync();
+
+        return photos.Select(p => p.Id).ToArray();
     }
 
     /// <summary>A purchase owned by the primary test user unless told
@@ -364,6 +427,51 @@ public static class Routes
     public const string ExpenseSummary = Expenses + "/summary";
 
     public const string ExpensesPaid = Expenses + "/paid";
+
+    public const string ReceiptPhotos = "/restapi/receipt-photos";
+
+    public static string ExpensePhotos(long expenseId) => $"{Expenses}/{expenseId}/photos";
+
+    public const string ReceiptRead = "/restapi/receipts/read";
+}
+
+/// <summary>
+/// Photos for the upload routes. Nothing decodes them — the API checks the
+/// declared type and the size, and the model is faked — so a few recognisable
+/// bytes stand in for an image.
+/// </summary>
+public static class TestPhotos
+{
+    public const string Jpeg = "image/jpeg";
+
+    /// <summary><paramref name="length"/> bytes, every one of them
+    /// <paramref name="fill"/> — so two photos can be told apart when they are
+    /// read back.</summary>
+    public static byte[] Bytes(byte fill = 7, int length = 16) =>
+        Enumerable.Repeat(fill, length).ToArray();
+
+    /// <summary>A multipart body with each photo under the field the API
+    /// reads, <c>photos</c>, unless another field is named.</summary>
+    public static MultipartFormDataContent Form(
+        IEnumerable<(string ContentType, byte[] Bytes)> photos,
+        string field = "photos")
+    {
+        var form = new MultipartFormDataContent();
+        var number = 0;
+
+        foreach (var (contentType, bytes) in photos)
+        {
+            var part = new ByteArrayContent(bytes);
+            part.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            form.Add(part, field, $"receipt-{++number}");
+        }
+
+        return form;
+    }
+
+    /// <summary><paramref name="count"/> small JPEGs, filled 1, 2, 3…</summary>
+    public static MultipartFormDataContent Jpegs(int count) =>
+        Form(Enumerable.Range(1, count).Select(n => (Jpeg, Bytes((byte)n))));
 }
 
 /// <summary>

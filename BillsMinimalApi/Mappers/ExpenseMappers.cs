@@ -6,7 +6,10 @@ namespace BillsMinimalApi.Mappers;
 
 public static class ExpenseMapper
 {
-    public static ExpenseDto ToDto(Expense entity) => new()
+    /// <param name="photoIds">The expense's photo ids in receipt order, from
+    /// <c>ReceiptPhotoQueryable</c>. Left out for an expense that was only just
+    /// created, which cannot have any yet.</param>
+    public static ExpenseDto ToDto(Expense entity, IEnumerable<long>? photoIds = null) => new()
     {
         Id = entity.Id,
         Merchant = entity.Merchant,
@@ -20,11 +23,12 @@ public static class ExpenseMapper
             .OrderBy(i => i.Position)
             .Select(i => new ExpenseItemDto { Name = i.Name, Amount = i.Amount })
             .ToList(),
+        PhotoIds = photoIds?.ToArray() ?? Array.Empty<long>(),
     };
 
     /// <summary>
-    /// A new entity from a DTO. Id, Version, OwnerId and BillId are all
-    /// server-owned and none of them is copied — see BillMapper.ToNewEntity for
+    /// A new entity from a DTO. Id, Version, OwnerId, BillId and PhotoIds are
+    /// all server-owned and none of them is copied — see BillMapper.ToNewEntity for
     /// what a client-supplied Id does to a Postgres identity column.
     /// </summary>
     public static Expense ToNewEntity(ExpenseDto dto)

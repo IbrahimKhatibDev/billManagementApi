@@ -189,6 +189,55 @@ app.MapGet("/reports/bills.csv", async (
 // on to the API.
 .RequireAuthorization();
 
+// A stored receipt photo, for <img> and for the full-size view in a new tab.
+// The browser cannot ask the API for it — it never holds the API token — so it
+// asks here with its sign-in cookie, and this fetches the photo with that
+// user's token and streams it through. Like the CSV endpoint above, it runs
+// with no circuit: ApiTokenAccessor finds the token on the request's own user.
+//
+// The API's ownership filter is what keeps one user from reading another's
+// photo by guessing an id: for anyone else's photo it answers 404, and so does
+// this.
+app.MapGet("/receipt-photo/{id:long}", async (
+    long id,
+    ExpenseService expenses,
+    HttpContext http,
+    CancellationToken ct) =>
+{
+    using var response = await expenses.OpenPhotoAsync(id, ct);
+
+    if (response is null)
+    {
+        return Results.Problem(
+            "Could not reach the bills API.",
+            statusCode: StatusCodes.Status502BadGateway);
+    }
+
+    if (!response.IsSuccessStatusCode)
+    {
+        // Gone, never there, or someone else's — and an expired session is the
+        // one other answer worth passing on as itself.
+        return Results.StatusCode(response.StatusCode switch
+        {
+            System.Net.HttpStatusCode.NotFound => StatusCodes.Status404NotFound,
+            System.Net.HttpStatusCode.Unauthorized => StatusCodes.Status401Unauthorized,
+            _ => StatusCodes.Status502BadGateway,
+        });
+    }
+
+    // The same type and the same cache rule the API sent: private, because the
+    // photo is one user's, and no-cache, because a photo can be deleted, so the
+    // browser asks again every time.
+    http.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
+    http.Response.Headers.CacheControl = response.Headers.CacheControl?.ToString() ?? "private, no-cache";
+
+    await response.Content.CopyToAsync(http.Response.Body, ct);
+
+    return Results.Empty;
+})
+// For the reason given on the CSV endpoint: not covered by _Host's [Authorize].
+.RequireAuthorization();
+
 // _Host carries [Authorize] itself, so both routes into it — "/" via
 // MapRazorPages and everything else via this fallback — are closed. Stated here
 // as well because a fallback that renders the entire app is the one route worth

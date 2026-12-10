@@ -55,6 +55,43 @@ public static class ExpenseQueryable
             || e.Items.Any(i => EF.Functions.ILike(i.Name, pattern, LikePattern.EscapeCharacter)));
     }
 
+    /// <summary>How many days either side of a receipt's date an expense with
+    /// the same total still looks like the same purchase.</summary>
+    public const int DuplicateWindowDays = 3;
+
+    public const int MaxDuplicates = 3;
+
+    /// <summary>
+    /// Expenses that may already record this receipt: the same total, dated
+    /// within three days either side, newest first, three at most. The total
+    /// has to match to the cent — a near miss is a different purchase — and
+    /// the store is not compared, because the model's spelling of it rarely
+    /// matches what was typed by hand.
+    /// </summary>
+    public static Task<List<ReceiptDuplicate>> PossibleDuplicatesOfAsync(
+        this IQueryable<Expense> expenses,
+        DateTime date,
+        decimal total,
+        CancellationToken cancellationToken = default)
+    {
+        var from = date.Date.AddDays(-DuplicateWindowDays);
+        var to = date.Date.AddDays(DuplicateWindowDays);
+
+        return expenses
+            .AsNoTracking()
+            .Where(e => e.Total == total && e.Date >= from && e.Date <= to)
+            .Newest()
+            .Take(MaxDuplicates)
+            .Select(e => new ReceiptDuplicate
+            {
+                Id = e.Id,
+                Merchant = e.Merchant,
+                Date = e.Date,
+                Total = e.Total,
+            })
+            .ToListAsync(cancellationToken);
+    }
+
     /// <summary>Newest first, with the id as a tiebreak so two purchases on one
     /// day always come back in the same order.</summary>
     public static IOrderedQueryable<Expense> Newest(this IQueryable<Expense> expenses) =>

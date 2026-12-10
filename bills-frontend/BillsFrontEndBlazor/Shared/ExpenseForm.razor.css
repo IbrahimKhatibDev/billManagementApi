@@ -117,6 +117,113 @@
     position: absolute;
 }
 
+/* The receipt behind the expense: a strip of small photos above the fields,
+   four across at any width — at 390px each is about 80px wide. */
+.receipt-photos {
+    display: grid;
+    gap: .5rem;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    list-style: none;
+    margin: 0 0 .75rem;
+    padding: 0;
+}
+
+.receipt-photos li {
+    background: var(--sunken);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.receipt-photos a {
+    display: block;
+}
+
+.receipt-photos a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.receipt-photos img {
+    aspect-ratio: 3 / 4;
+    display: block;
+    object-fit: cover;
+    width: 100%;
+}
+
+/* The bin, under its photo and as wide as it: 44px tall, and nothing of the
+   photo — which is the link that opens it — is covered. */
+.receipt-photos .drop {
+    align-items: center;
+    background: var(--surface);
+    border: 0;
+    border-top: var(--border-width) solid var(--border);
+    color: var(--muted);
+    cursor: pointer;
+    display: flex;
+    height: 2.75rem;
+    justify-content: center;
+    width: 100%;
+}
+
+.receipt-photos .drop:hover:not(:disabled) {
+    color: var(--late);
+}
+
+.receipt-photos .drop:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+.photo-confirm {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+    margin: 0 0 .75rem;
+}
+
+.photo-confirm span {
+    color: var(--text);
+    margin-right: auto;
+}
+
+.photo-confirm .btn {
+    min-height: 2.75rem;
+}
+
+/* What the form says about a scanned receipt. The lead is the one line that
+   must be read; the note under it is the model's own. */
+.scan-lead {
+    color: var(--text);
+    font-weight: 600;
+    margin: 0 0 .75rem;
+}
+
+.scan-note {
+    color: var(--muted);
+    font-size: .9rem;
+    margin: 0 0 .75rem;
+}
+
+/* The note belongs to the lead above it. */
+.scan-lead + .scan-note {
+    margin-top: -.4rem;
+}
+
+/* Outline, not a flood fill — the palette's accent rule. */
+.scan-warning {
+    border: var(--border-width) solid var(--late);
+    border-radius: var(--radius);
+    color: var(--late);
+    font-size: .9rem;
+    margin: 0 0 .75rem;
+    overflow-wrap: anywhere;
+    padding: .55rem .7rem;
+}
+
 /* An expense a bill recorded: what follows the bill is shown as plain text,
    so only the date looks like something to change. */
 .from-bill-note {

@@ -139,6 +139,21 @@ purchases, each with an items toggle to show what was on the receipt. Tap a
 purchase to edit it; one recorded from a bill opens a form with only its date,
 because everything else follows the bill.
 
+**Scan receipt** takes a purchase from a photo instead of from typing. Choose up
+to four photos — the phone offers its camera or its library, and a long receipt
+can be taken top to bottom in several — and Claude reads the store, the date,
+the total, a category and the line items. Nothing is saved at that point: the
+reading opens in the same form as **Add expense**, marked as read from a
+receipt, for you to check and correct. A date like 03/12/26, which could be read either way round, is taken as the one on or before today that is nearest to it. The photos are sent to Anthropic's API to be read; nothing else about you goes with them. A receipt that looks like one you already
+have — the same total within three days — says so, and lets you save anyway.
+
+<img src="docs/screenshots/receipt-scan-phone.png" width="300" alt="The add-expense form on a phone, filled in from a photographed receipt, with the photo above the fields">
+
+Saving keeps the photos with the expense. Its row shows a receipt icon, the
+edit form shows the photos and opens one full size when tapped, and deleting the
+expense deletes them. A receipt that cannot be read still opens the form, empty,
+with the photos attached, so it can be typed in and kept.
+
 A bill you mark paid records an expense of its own, dated the day you paid it,
 and the page shows it as "from bill". It follows the bill's later edits, and it
 can only be removed or changed by changing the bill — except its date, which you
@@ -205,6 +220,18 @@ Sign in to either of them with **`demo@billsapp.dev` / `Demo12345`**, or registe
 your own account — a new one starts with no bills, which is correct but makes for
 a duller first look.
 
+Reading receipts needs an Anthropic API key, which the stack takes from your
+shell and from nowhere else:
+
+```bash
+read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY   # paste your key; it isn't shown, saved or kept in your shell history
+docker compose up --build
+```
+
+The key lasts as long as that terminal session: open a new one and you paste it again.
+Without one everything else works, and **Scan receipt** opens an empty form with
+your photos and "Receipt reading isn't set up on this server."
+
 The bills endpoints answer **401** without a token, so
 <http://localhost:5131/restapi/BillDtos> is no longer something to open in a
 browser tab. In Swagger, `POST /auth/login`, copy the `token` out of the
@@ -270,12 +297,12 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-545 tests in two projects, split by what they need to run:
+728 tests in two projects, split by what they need to run:
 
-**227 integration tests** covering the full API surface — CRUD, optimistic
+**296 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
-report aggregates, the expense routes, changing the date of an expense a bill
+report aggregates, the expense routes, receipt photos and their four-photo cap, reading a receipt through a stand-in for the model, the per-user read limit, changing the date of an expense a bill
 recorded, the rules that turn a paid bill into spending, the backfill that does the same for bills paid before the ledger
 existed, the health probes, the correlation-ID header, CORS, the rate limiter
 and the account lockout, and the auth rules: registration and login, 401
@@ -283,11 +310,11 @@ without a token, and one user getting **404** rather than 403 on another user's
 bill for GET, PUT and DELETE alike. 403 would confirm the bill exists, which is a
 thing user B should not be able to learn.
 
-**318 unit tests** over the arithmetic underneath it: the report date presets,
+**432 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
-ranking, the demo purchases, and the geometry behind every chart — bar heights,
+ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, the request sent to the model, and the geometry behind every chart — bar heights,
 the timeline's "now" marker, which month labels survive a crowded axis. These
 are the parts an integration test cannot see, and the parts that fail silently:
 a bar drawn past its baseline looks like a rendering quirk rather than a bug.

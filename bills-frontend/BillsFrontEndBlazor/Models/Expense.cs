@@ -32,6 +32,11 @@ namespace BillsFrontEndBlazor.Models
 
         public List<ExpenseItem> Items { get; set; } = new();
 
+        /// <summary>The expense's receipt photos, in receipt order. Each is
+        /// shown through this app's own <c>/receipt-photo/{id}</c>. Set by the
+        /// API; it ignores whatever is sent back.</summary>
+        public long[] PhotoIds { get; set; } = Array.Empty<long>();
+
         public int Version { get; set; }
 
         /// <summary>Recorded by paying a bill, so edited through the bill.</summary>
@@ -52,6 +57,7 @@ namespace BillsFrontEndBlazor.Models
             Paid = Paid,
             BillId = BillId,
             Version = Version,
+            PhotoIds = PhotoIds.ToArray(),
             Items = Items.Select(i => new ExpenseItem { Name = i.Name, Amount = i.Amount }).ToList(),
         };
     }

@@ -6,6 +6,7 @@ using BillsMinimalApi.Endpoints;
 using BillsMinimalApi.Logging;
 using BillsMinimalApi.Models;
 using BillsMinimalApi.RateLimiting;
+using BillsMinimalApi.Receipts;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -58,6 +59,13 @@ builder.Services.AddAppHealthChecks();
 // A loose limit over everything, a tight one on sign-in, and one the readiness
 // probe keeps to itself. See RateLimitSetup.
 builder.Services.AddAppRateLimiter(builder.Configuration);
+
+// The receipt-read budget, counted per user. A singleton because it holds the
+// counters. See ReceiptReadLimiter for why it is not one of the policies above.
+builder.Services.AddSingleton<ReceiptReadLimiter>();
+
+// Whatever reads receipts. See ReceiptSetup.
+builder.Services.AddReceiptReading(builder.Configuration);
 
 // CORS for browser callers on another origin. The Blazor app in this repo is
 // not one of them — it is Blazor Server, so its HTTP calls originate inside the
@@ -280,6 +288,8 @@ app.MapHealthEndpoints();
 app.MapAuthEndpoints();
 app.MapBillEndpoints();
 app.MapExpenseEndpoints();
+app.MapReceiptPhotoEndpoints();
+app.MapReceiptEndpoints();
 
 app.Run();
 

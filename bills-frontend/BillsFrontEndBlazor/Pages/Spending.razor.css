@@ -79,6 +79,44 @@
     width: 100%;
 }
 
+/* Scan receipt and Add expense, side by side at every width. Equal halves on
+   a phone, so each is a full thumb wide. */
+.actions {
+    display: grid;
+    gap: .5rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Scan receipt is a label, not a button: the file input inside it is what a
+   tap reaches. The input is visually hidden but still takes focus, so the
+   focus ring is drawn on the label. */
+.scan {
+    margin: 0;
+}
+
+.scan:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/* A saved expense whose photos still need storing. Outline, not a flood fill. */
+.upload-notice {
+    align-items: center;
+    border: var(--border-width) solid var(--late);
+    border-radius: var(--radius);
+    color: var(--text);
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+    padding: .6rem .75rem;
+}
+
+.upload-text {
+    flex: 1 1 12rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
 .search {
     align-items: center;
     display: flex;
@@ -279,8 +317,12 @@
         justify-content: space-between;
     }
 
+    /* As wide as their labels, at the left, rather than half the page each. */
+    .actions {
+        display: flex;
+    }
+
     .add {
-        align-self: flex-start;
         width: auto;
     }
 

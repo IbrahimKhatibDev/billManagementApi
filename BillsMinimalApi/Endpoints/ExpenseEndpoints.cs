@@ -47,9 +47,13 @@ public static class ExpenseEndpoints
                 ? await ordered.Take(ExpenseQuery.SearchCap).ToListAsync(cancellationToken)
                 : await ordered.ToListAsync(cancellationToken);
 
+            // One more query for the whole page of rows, ids only.
+            var photoIds = await db.PhotoIdsByExpenseAsync(
+                rows.Select(e => e.Id).ToList(), cancellationToken);
+
             return Results.Ok(new CappedList<ExpenseDto>
             {
-                Items = rows.Select(ExpenseMapper.ToDto).ToList(),
+                Items = rows.Select(e => ExpenseMapper.ToDto(e, photoIds[e.Id])).ToList(),
                 TotalCount = totalCount,
             });
         });
@@ -71,7 +75,9 @@ public static class ExpenseEndpoints
                 .AsNoTracking()
                 .SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
 
-            return expense is null ? Results.NotFound() : Results.Ok(ExpenseMapper.ToDto(expense));
+            return expense is null
+                ? Results.NotFound()
+                : Results.Ok(ExpenseMapper.ToDto(expense, await db.PhotoIdsOfAsync(id, cancellationToken)));
         });
 
         // POST
@@ -151,7 +157,7 @@ public static class ExpenseEndpoints
                 return Results.Conflict("The data has changed since your last read.");
             }
 
-            return Results.Ok(ExpenseMapper.ToDto(existing));
+            return Results.Ok(ExpenseMapper.ToDto(existing, await db.PhotoIdsOfAsync(id)));
         });
 
         // PUT THE DATE
@@ -182,7 +188,7 @@ public static class ExpenseEndpoints
                 return Results.Conflict("The data has changed since your last read.");
             }
 
-            return Results.Ok(ExpenseMapper.ToDto(existing));
+            return Results.Ok(ExpenseMapper.ToDto(existing, await db.PhotoIdsOfAsync(id)));
         });
 
         // DELETE
