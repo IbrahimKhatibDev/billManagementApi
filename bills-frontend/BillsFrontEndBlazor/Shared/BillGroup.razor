@@ -137,6 +137,18 @@
                 </button>
 
                 <span class="actions">
+                    @* ↻: how the bill repeats and how it is paid. Lit while it
+                       repeats, so a series shows in the list without a column of
+                       its own. *@
+                    <button type="button"
+                            class="icon-button @(bill.Repeat is not null ? "is-on" : null)"
+                            title="@RepeatLabel(bill)"
+                            aria-label="@RepeatLabel(bill)"
+                            disabled="@BusyIds.Contains(bill.Id)"
+                            @onclick="@(() => OnRepeat.InvokeAsync(bill))">
+                        <Icon Name="repeat" Size="16" />
+                    </button>
+
                     <button type="button" class="icon-button danger" title="Delete"
                             aria-label="Delete @bill.PayeeName"
                             @onclick="@(() => OnDelete.InvokeAsync(bill))">
@@ -205,6 +217,15 @@
 
     [Parameter]
     public EventCallback<Bill> OnDelete { get; set; }
+
+    /// <summary>Raised by a row's ↻ button. The page opens the repeat sheet.</summary>
+    [Parameter]
+    public EventCallback<Bill> OnRepeat { get; set; }
+
+    /// <summary>"Repeats every month — Rent", or "Make Rent repeat".</summary>
+    private static string RepeatLabel(Bill bill) => bill.Repeat is { } repeat
+        ? $"Repeats {repeat.Schedule().Describe()} — {bill.PayeeName}"
+        : $"Make {bill.PayeeName} repeat";
 
     /// <summary>
     /// Past its due date and still unpaid. A section can contain an overdue bill
