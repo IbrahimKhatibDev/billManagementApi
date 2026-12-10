@@ -1,5 +1,9 @@
+using System.Linq.Expressions;
 using BillsMinimalApi.Contracts;
+using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Spending;
+using Microsoft.EntityFrameworkCore;
 
 namespace BillsMinimalApi.Repeating;
 
@@ -48,5 +52,132 @@ public static class RepeatingBills
         }
 
         series.PaysItself = paysItself;
+    }
+
+    /// <summary>
+    /// Brings every series of <paramref name="ownerId"/> up to date for
+    /// <paramref name="today"/>: autopay first, then every bill whose date has
+    /// come and the next one after today. Saves its own work, in one
+    /// transaction under a per-user lock, and leaves the change tracker empty.
+    /// </summary>
+    public static async Task CatchUpAsync(
+        AppDbContext db,
+        string ownerId,
+        DateTime today,
+        CancellationToken cancellationToken = default)
+    {
+        today = today.Date;
+
+        // Most reads find nothing to do, and this one query is all they cost.
+        if (!await db.BillSeries.AnyAsync(NeedsCatchUp(today), cancellationToken))
+        {
+            return;
+        }
+
+        // The configured retrying strategy refuses a transaction it did not
+        // start. Running the whole unit through it means a transient failure
+        // replays it from the top — hence the clear at the start of each try.
+        var strategy = db.Database.CreateExecutionStrategy();
+
+        await strategy.ExecuteAsync(async () =>
+        {
+            db.ChangeTracker.Clear();
+
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+            // One catch-up per user at a time. The dashboard sends several reads
+            // at once: the first does the work, and the rest wait here and then
+            // find nothing left. Released when the transaction ends.
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT pg_advisory_xact_lock(hashtext({ownerId}))",
+                cancellationToken);
+
+            var due = await db.BillSeries
+                .Where(NeedsCatchUp(today))
+                .ToListAsync(cancellationToken);
+
+            foreach (var series in due)
+            {
+                await CatchUpSeriesAsync(db, series, today, cancellationToken);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        });
+
+        db.ChangeTracker.Clear();
+    }
+
+    private static Expression<Func<BillSeries, bool>> NeedsCatchUp(DateTime today) =>
+        s => !s.Stopped && (s.LastDueDate <= today || (s.PaysItself && s.AutoPaidThrough < today));
+
+    private static async Task CatchUpSeriesAsync(
+        AppDbContext db,
+        BillSeries series,
+        DateTime today,
+        CancellationToken cancellationToken)
+    {
+        var bills = await db.Bills
+            .Where(b => b.SeriesId == series.Id)
+            .ToListAsync(cancellationToken);
+
+        if (series.PaysItself)
+        {
+            // Each bill at most once: the first catch-up on or after its date.
+            // AutoPaidThrough is what keeps a bill you un-paid unpaid.
+            foreach (var bill in bills.Where(b => !b.Paid && b.DueDate > series.AutoPaidThrough && b.DueDate <= today))
+            {
+                bill.Paid = true;
+                bill.Version++;
+
+                // Spent on the day the bank paid it, not the day the app was opened.
+                await BillSpending.ReconcileAsync(db, bill, bill.DueDate, cancellationToken);
+            }
+
+            series.AutoPaidThrough = today;
+        }
+
+        // The next bill copies the most recent one. With none left there is
+        // nothing to copy, so the series has ended.
+        var latest = bills.MaxBy(b => b.DueDate);
+        if (latest is null)
+        {
+            series.Stopped = true;
+            return;
+        }
+
+        var taken = bills.Select(b => b.DueDate.Date).ToHashSet();
+
+        foreach (var date in series.Schedule().DatesToCreate(series.LastDueDate, series.AnchorDay, today))
+        {
+            series.LastDueDate = date;
+
+            // A bill you moved onto this date already stands for it.
+            if (!taken.Add(date))
+            {
+                continue;
+            }
+
+            var bill = new Bill
+            {
+                OwnerId = series.OwnerId,
+                Series = series,
+                PayeeName = latest.PayeeName,
+                PaymentDue = latest.PaymentDue,
+                Category = latest.Category,
+                IsCardPayment = latest.IsCardPayment,
+                ChargedToCard = latest.ChargedToCard,
+                DueDate = date,
+
+                // A date that has already come, in a series that pays itself,
+                // is one the bank paid on that day.
+                Paid = series.PaysItself && date <= today,
+            };
+
+            db.Bills.Add(bill);
+
+            // Records the spending of a bill made paid, dated on its due date.
+            await BillSpending.ReconcileAsync(db, bill, date, cancellationToken);
+        }
     }
 }

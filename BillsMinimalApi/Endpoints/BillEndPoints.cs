@@ -26,8 +26,10 @@ namespace BillsMinimalApi.Endpoints
 
         public static void MapBillEndpoints(this IEndpointRouteBuilder app)
         {
+            // Every GET here first brings the user's repeating bills up to date.
             var group = app.MapGroup("/restapi/BillDtos")
-                       .WithTags("Bills");
+                       .WithTags("Bills")
+                       .AddEndpointFilter<CatchUpFilter>();
 
             // GET A PAGE
             //
