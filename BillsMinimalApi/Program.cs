@@ -294,6 +294,7 @@ app.UseMiddleware<SpaceResolutionMiddleware>();
 // Register endpoints
 app.MapHealthEndpoints();
 app.MapAuthEndpoints();
+app.MapSpaceEndpoints();
 app.MapBillEndpoints();
 app.MapExpenseEndpoints();
 app.MapReceiptPhotoEndpoints();
