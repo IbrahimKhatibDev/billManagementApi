@@ -6,13 +6,16 @@ namespace BillsMinimalApi.Models;
 /// One real charge: something bought, or a bill paid. The ledger every spending
 /// view reads, and the one table later imports match against.
 /// </summary>
-public class Expense : IAuditedRecord
+public class Expense : ISpaceAuditedRecord
 {
     public long Id { get; set; }
 
-    /// <summary>Stamped from the token, exactly as <see cref="Bill.OwnerId"/>
-    /// is, and never changed after the insert.</summary>
-    public string OwnerId { get; set; } = string.Empty;
+    /// <summary>The <see cref="Space"/> this expense belongs to, stamped from
+    /// <c>ICurrentSpace</c> in <c>AppDbContext.StampAuditFields</c>.</summary>
+    public long SpaceId { get; set; }
+
+    /// <summary>The <see cref="AppUser"/> who paid for this expense.</summary>
+    public string PaidByUserId { get; set; } = string.Empty;
 
     /// <summary>Shown as "Store". For an expense recorded by paying a bill, the
     /// payee.</summary>

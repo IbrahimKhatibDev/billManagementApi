@@ -75,9 +75,9 @@ public class ReceiptPhotoTests : ApiTestBase
         var expense = await Fixture.CreateExpenseAsync();
         await UploadAsync(expense.Id, 1);
 
-        var owner = await Fixture.QueryScalarAsync<string>("SELECT \"OwnerId\" AS \"Value\" FROM \"ReceiptPhotos\"");
+        var spaceId = await Fixture.QueryScalarAsync<long>("SELECT \"SpaceId\" AS \"Value\" FROM \"ReceiptPhotos\"");
 
-        Assert.Equal(Fixture.OwnerId, owner);
+        Assert.Equal(Fixture.PersonalSpaceId, spaceId);
     }
 
     [Theory]

@@ -60,6 +60,15 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     /// <summary>Identity id of the user behind <see cref="OtherClient"/>.</summary>
     public string OtherOwnerId { get; private set; } = string.Empty;
 
+    /// <summary>Personal space id of the user behind <see cref="Client"/>.</summary>
+    public long PersonalSpaceId { get; private set; }
+
+    /// <summary>Personal space id of the user behind <see cref="OtherClient"/>.</summary>
+    public long OtherPersonalSpaceId { get; private set; }
+
+    /// <summary>Connection string of the running Postgres test container.</summary>
+    public string ConnectionString => _container.GetConnectionString();
+
     public const string UserEmail = "user-a@tests.local";
 
     public const string OtherUserEmail = "user-b@tests.local";
@@ -154,11 +163,46 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         // The API signs with a key generated at startup (Development, no
         // Jwt__SigningKey set), which is exactly why the tokens are minted here
         // from the running host instead of being constructed by the test.
-        (Client, OwnerId) = await RegisterAsync(UserEmail);
-        (OtherClient, OtherOwnerId) = await RegisterAsync(OtherUserEmail);
+        (Client, OwnerId, PersonalSpaceId) = await RegisterAsync(UserEmail);
+        (OtherClient, OtherOwnerId, OtherPersonalSpaceId) = await RegisterAsync(OtherUserEmail);
     }
 
-    private async Task<(HttpClient Client, string UserId)> RegisterAsync(string email)
+    /// <summary>Creates a client carrying the given bearer token.</summary>
+    public HttpClient CreateClientWithToken(string token)
+    {
+        var client = _factory!.CreateClient();
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    /// <summary>Creates a client authenticated as <paramref name="baseClient"/>
+    /// targeting <paramref name="spaceId"/> via <c>X-Space-Id</c>.</summary>
+    public HttpClient CreateSpaceClient(HttpClient baseClient, long spaceId)
+    {
+        var client = _factory!.CreateClient();
+        client.DefaultRequestHeaders.Authorization = baseClient.DefaultRequestHeaders.Authorization;
+        client.DefaultRequestHeaders.Add(SpaceHeaders.HeaderName, spaceId.ToString());
+        return client;
+    }
+
+    /// <summary>Alias for <see cref="CreateSpaceClient"/>.</summary>
+    public HttpClient WithSpace(HttpClient baseClient, long spaceId) =>
+        CreateSpaceClient(baseClient, spaceId);
+
+    public async Task ExecuteInScopeAsync(Func<IServiceProvider, Task> action)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        await action(scope.ServiceProvider);
+    }
+
+    public async Task<T> ExecuteInScopeAsync<T>(Func<IServiceProvider, Task<T>> action)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        return await action(scope.ServiceProvider);
+    }
+
+    private async Task<(HttpClient Client, string UserId, long PersonalSpaceId)> RegisterAsync(string email)
     {
         var response = await AnonymousClient.PostAsJsonAsync("/auth/register", new RegisterRequest
         {
@@ -169,23 +213,23 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         response.EnsureSuccessStatusCode();
         var auth = (await response.Content.ReadFromJsonAsync<AuthResponse>())!;
 
-        var client = _factory!.CreateClient();
-        client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", auth.Token);
+        var client = CreateClientWithToken(auth.Token);
 
         // Read back from /auth/me rather than decoding the token: it is the id
-        // the API itself puts on OwnerId, so a test comparing against it is
-        // comparing against the server's own answer.
-        var me = await client.GetFromJsonAsync<MeResponse>("/auth/me");
+        // the API itself stores, so a test comparing against it is comparing
+        // against the server's own answer.
+        var me = await client.GetFromJsonAsync<MeDto>("/auth/me");
 
-        return (client, me!.Id);
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var spaceId = await db.Spaces
+            .AsNoTracking()
+            .Where(s => s.PersonalOwnerId == me!.Id)
+            .Select(s => s.Id)
+            .SingleAsync();
+
+        return (client, me!.Id, spaceId);
     }
-
-    /// <summary>
-    /// Shape of <c>GET /auth/me</c>, which returns an anonymous type on the
-    /// server side and so has nothing in the API to deserialize into.
-    /// </summary>
-    private sealed record MeResponse(string Id, string Email);
 
     public async Task DisposeAsync()
     {
@@ -216,12 +260,12 @@ public sealed class PostgresApiFixture : IAsyncLifetime
 
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        // All seven named rather than left to CASCADE: Expenses points at Bills
-        // and ReceiptPhotos at Expenses, so CASCADE would empty them anyway, but
-        // a reset that only works because of a foreign key is one refactor away
-        // from leaving rows behind.
+        // All space-owned and bank tables named explicitly; non-Personal spaces
+        // are deleted while user-a, user-b, and demo's Personal spaces stay.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"BankRows\", \"BankAccounts\", \"Bills\", \"BillSeries\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\" RESTART IDENTITY CASCADE");
+            "TRUNCATE \"BankRows\", \"BankAccounts\", \"Bills\", \"BillSeries\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\", \"SpaceInvites\" RESTART IDENTITY CASCADE");
+        await db.Database.ExecuteSqlRawAsync(
+            "DELETE FROM \"Spaces\" WHERE NOT \"IsPersonal\"");
     }
 
     /// <summary>
@@ -307,19 +351,21 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     /// <summary>
     /// Stores receipt photos straight through the DbContext and returns their
     /// ids in the order given — for arranging photos without the upload route.
-    /// Positions run from 1 in the order given; the owner is the primary test
-    /// user unless told otherwise.
+    /// Positions run from 1 in the order given; defaults to the primary test
+    /// user's Personal space unless told otherwise.
     /// </summary>
     public async Task<long[]> SavePhotosAsync(long expenseId, string? ownerId = null, params byte[][] images)
     {
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
+        var spaceId = ResolveSpaceId(ownerId, spaceId: null);
+
         var photos = images
             .Select((bytes, index) => new ReceiptPhoto
             {
                 ExpenseId = expenseId,
-                OwnerId = ownerId ?? OwnerId,
+                SpaceId = spaceId,
                 Position = index + 1,
                 ContentType = "image/jpeg",
                 Bytes = bytes,
@@ -332,8 +378,8 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         return photos.Select(p => p.Id).ToArray();
     }
 
-    /// <summary>A purchase owned by the primary test user unless told
-    /// otherwise, ready for <see cref="SaveExpensesAsync"/>.</summary>
+    /// <summary>A purchase in the primary test user's Personal space unless
+    /// told otherwise, ready for <see cref="SaveExpensesAsync"/>.</summary>
     public Expense Purchase(
         string merchant,
         DateTime date,
@@ -341,9 +387,11 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         SpendingCategory category = SpendingCategory.Other,
         bool paid = true,
         string? ownerId = null,
-        IEnumerable<string>? items = null) => new()
+        IEnumerable<string>? items = null,
+        long? spaceId = null) => new()
     {
-        OwnerId = ownerId ?? OwnerId,
+        SpaceId = ResolveSpaceId(ownerId, spaceId),
+        PaidByUserId = ownerId ?? OwnerId,
         Merchant = merchant,
         Date = date,
         Total = total,
@@ -353,6 +401,9 @@ public sealed class PostgresApiFixture : IAsyncLifetime
             .Select((name, index) => new ExpenseItem { Position = index, Name = name, Amount = 1m })
             .ToList(),
     };
+
+    private long ResolveSpaceId(string? ownerId, long? spaceId) =>
+        spaceId ?? (ownerId == OtherOwnerId ? OtherPersonalSpaceId : PersonalSpaceId);
 
     /// <summary>
     /// Arranges one bill through the API rather than the DbContext, so it takes

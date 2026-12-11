@@ -120,7 +120,7 @@ public static class BankImporter
                 account.SaveLayout(layout);
             }
 
-            var outcome = await ApplyAsync(db, account, request.Rows ?? new List<ImportRowDecision>(), today, ct);
+            var outcome = await ApplyAsync(db, ownerId, account, request.Rows ?? new List<ImportRowDecision>(), today, ct);
 
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
@@ -131,6 +131,7 @@ public static class BankImporter
 
     private static async Task<ImportOutcome> ApplyAsync(
         AppDbContext db,
+        string ownerId,
         BankAccount account,
         List<ImportRowDecision> rows,
         DateTime today,
@@ -181,6 +182,7 @@ public static class BankImporter
                 case ImportDecision.Add:
                     var expense = new Expense
                     {
+                        PaidByUserId = ownerId,
                         Merchant = row.StoreName!.Trim(),
                         Date = bankRow.Date,
                         Total = row.Amount,
@@ -204,7 +206,7 @@ public static class BankImporter
                     break;
 
                 case ImportDecision.PayBill:
-                    bankRow.BillId = await PayBillAsync(db, account.Kind, row, claimedBills, ct);
+                    bankRow.BillId = await PayBillAsync(db, ownerId, account.Kind, row, claimedBills, ct);
                     bankRow.Outcome = BankRowOutcome.PaidBill;
                     billsPaid++;
                     break;
@@ -294,6 +296,7 @@ public static class BankImporter
     /// </summary>
     private static async Task<long> PayBillAsync(
         AppDbContext db,
+        string ownerId,
         AccountKind kind,
         ImportRowDecision row,
         HashSet<long> claimed,
@@ -310,6 +313,7 @@ public static class BankImporter
         }
 
         bill.Paid = true;
+        bill.PaidByUserId = ownerId;
 
         if (kind == AccountKind.CreditCard && !bill.IsCardPayment)
         {

@@ -1,3 +1,4 @@
+using BillsMinimalApi.Auth;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
@@ -132,7 +133,7 @@ namespace BillsMinimalApi.Endpoints
             });
 
             // POST
-            group.MapPost("/", async (BillDto dto, AppDbContext db, TimeProvider time) =>
+            group.MapPost("/", async (BillDto dto, AppDbContext db, ICurrentUser currentUser, TimeProvider time) =>
             {
                 if (dto.IsCardPayment && dto.ChargedToCard)
                     return Results.BadRequest(BillMessages.BothCardFlags);
@@ -140,6 +141,10 @@ namespace BillsMinimalApi.Endpoints
                 // ToNewEntity, not ToEntity: a client-supplied Id must never
                 // reach the identity column. See BillMapper for why.
                 var entity = BillMapper.ToNewEntity(dto);
+                if (entity.Paid)
+                {
+                    entity.PaidByUserId = currentUser.Id;
+                }
 
                 // A schedule starts a series with the bill, in the same write.
                 if (dto.Repeat is { } repeat)
@@ -157,7 +162,7 @@ namespace BillsMinimalApi.Endpoints
 
                     // The navigation, not SeriesId: neither row has an id yet,
                     // and EF fills the key in when both are saved.
-                    entity.Series = RepeatingBills.Start(entity, schedule, repeat.PaysItself, today);
+                    entity.Series = RepeatingBills.Start(entity, schedule, repeat.PaysItself, today, currentUser.Id);
                 }
 
                 db.Bills.Add(entity);
@@ -172,7 +177,7 @@ namespace BillsMinimalApi.Endpoints
             });
 
             // PUT
-            group.MapPut("/{id:long}", async (long id, BillDto dto, AppDbContext db, TimeProvider time) =>
+            group.MapPut("/{id:long}", async (long id, BillDto dto, AppDbContext db, ICurrentUser currentUser, TimeProvider time) =>
             {
                 if (id != dto.Id)
                     return Results.BadRequest("ID mismatch");
@@ -188,8 +193,18 @@ namespace BillsMinimalApi.Endpoints
                     return Results.NotFound();
 
                 var dueBefore = existing.DueDate;
+                var paidBefore = existing.Paid;
 
                 BillMapper.ApplyEditableFields(dto, existing);
+
+                if (!paidBefore && existing.Paid)
+                {
+                    existing.PaidByUserId = currentUser.Id;
+                }
+                else if (paidBefore && !existing.Paid)
+                {
+                    existing.PaidByUserId = null;
+                }
 
                 // Moving the series' latest bill moves the series: the next bill
                 // is made one step after wherever this one now is, on its day.
@@ -266,7 +281,7 @@ namespace BillsMinimalApi.Endpoints
             // A bill in no series — or in one that has stopped — starts a new
             // series from itself. A bill in a running series changes that
             // series, checked against the version the sheet was opened with.
-            group.MapPut("/{id:long}/repeat", async (long id, RepeatRequest request, AppDbContext db, TimeProvider time) =>
+            group.MapPut("/{id:long}/repeat", async (long id, RepeatRequest request, AppDbContext db, ICurrentUser currentUser, TimeProvider time) =>
             {
                 var bill = await db.Bills
                     .Include(b => b.Series)
@@ -294,7 +309,7 @@ namespace BillsMinimalApi.Endpoints
                     // EF checks the loaded version in the UPDATE's WHERE, which
                     // catches a change that lands between this read and the save.
                     series.Version++;
-                    RepeatingBills.Change(series, schedule, request.PaysItself, today);
+                    RepeatingBills.Change(series, schedule, request.PaysItself, today, currentUser.Id);
                 }
                 else
                 {
@@ -304,7 +319,7 @@ namespace BillsMinimalApi.Endpoints
                     if (!schedule.CanFollow(bill.DueDate))
                         return Results.BadRequest(BillMessages.TooFarAhead);
 
-                    bill.Series = RepeatingBills.Start(bill, schedule, request.PaysItself, today);
+                    bill.Series = RepeatingBills.Start(bill, schedule, request.PaysItself, today, currentUser.Id);
                     bill.Version++;
                 }
 

@@ -3,18 +3,21 @@ using BillsMinimalApi.Contracts;
 
 namespace BillsMinimalApi.Models
 {
-    public class Bill : IAuditedRecord
+    public class Bill : ISpaceAuditedRecord
     {
         public long Id { get; set; }
 
         /// <summary>
-        /// The <see cref="AppUser"/> this bill belongs to. Server-owned: it is
-        /// stamped from the bearer token in
-        /// <c>AppDbContext.StampAuditFields</c>, never accepted from a client,
-        /// and never changed after the insert. It is absent from
-        /// <c>BillDto</c> for the same reason.
+        /// The <see cref="Space"/> this bill belongs to. Server-owned: stamped
+        /// from <c>ICurrentSpace</c> in <c>AppDbContext.StampAuditFields</c>.
         /// </summary>
-        public string OwnerId { get; set; } = string.Empty;
+        public long SpaceId { get; set; }
+
+        /// <summary>
+        /// Who paid this bill, or null while unpaid. Mirrors into the linked
+        /// <see cref="Expense.PaidByUserId"/> when paid.
+        /// </summary>
+        public string? PaidByUserId { get; set; }
 
         public string PayeeName { get; set; } = string.Empty;
 

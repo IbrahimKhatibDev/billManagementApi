@@ -11,7 +11,7 @@ public sealed class DemoPurchasesTests
 {
     private static readonly DateTime Today = new(2026, 12, 8, 0, 0, 0, DateTimeKind.Utc);
 
-    private static List<Models.Expense> Generate() => DemoPurchases.Generate("demo-id", Today);
+    private static List<Models.Expense> Generate() => DemoPurchases.Generate(1L, "demo-id", Today);
 
     [Fact]
     public void Makes_thirty_purchases_for_the_owner_with_no_bill()
@@ -21,7 +21,8 @@ public sealed class DemoPurchasesTests
         Assert.Equal(DemoPurchases.Count, purchases.Count);
         Assert.All(purchases, p =>
         {
-            Assert.Equal("demo-id", p.OwnerId);
+            Assert.Equal(1L, p.SpaceId);
+            Assert.Equal("demo-id", p.PaidByUserId);
             Assert.Null(p.BillId);
             Assert.True(p.Total > 0m);
             Assert.False(string.IsNullOrWhiteSpace(p.Merchant));

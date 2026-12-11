@@ -1,10 +1,13 @@
 using System.Security.Cryptography;
 using BillsMinimalApi.Auth;
+using BillsMinimalApi.Contracts;
+using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.Models;
 using BillsMinimalApi.RateLimiting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
 
 namespace BillsMinimalApi.Endpoints;
 
@@ -28,12 +31,23 @@ public static class AuthEndpoints
         group.MapPost("/register", async (
             RegisterRequest request,
             UserManager<AppUser> users,
-            JwtTokenService tokens) =>
+            AppDbContext db,
+            JwtTokenService tokens,
+            TimeProvider time,
+            CancellationToken cancellationToken) =>
         {
+            var trimmedDisplayName = request.DisplayName?.Trim();
+            if (!string.IsNullOrEmpty(trimmedDisplayName)
+                && trimmedDisplayName.Length > SpaceLimits.MaxDisplayNameLength)
+            {
+                return Results.BadRequest(SpaceMessages.BadDisplayName);
+            }
+
             var user = new AppUser
             {
                 UserName = request.Email,
                 Email = request.Email,
+                DisplayName = DisplayNames.Normalize(request.DisplayName, request.Email),
             };
 
             var result = await users.CreateAsync(user, request.Password);
@@ -47,6 +61,46 @@ public static class AuthEndpoints
                 return Results.ValidationProblem(result.Errors
                     .GroupBy(e => e.Code)
                     .ToDictionary(g => g.Key, g => g.Select(e => e.Description).ToArray()));
+            }
+
+            var now = time.GetUtcNow().UtcDateTime;
+
+            try
+            {
+                var strategy = db.Database.CreateExecutionStrategy();
+                await strategy.ExecuteAsync(async ct =>
+                {
+                    db.ChangeTracker.Clear();
+                    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                    var personal = new Space
+                    {
+                        Name = "Personal",
+                        IsPersonal = true,
+                        PersonalOwnerId = user.Id,
+                        Version = 1,
+                        CreateTime = now,
+                    };
+
+                    db.Spaces.Add(personal);
+                    await db.SaveChangesAsync(ct);
+
+                    db.SpaceMembers.Add(new SpaceMember
+                    {
+                        SpaceId = personal.Id,
+                        UserId = user.Id,
+                        JoinedAt = now,
+                    });
+                    await db.SaveChangesAsync(ct);
+
+                    await transaction.CommitAsync(ct);
+                }, cancellationToken);
+            }
+            catch
+            {
+                db.ChangeTracker.Clear();
+                await users.DeleteAsync(user);
+                throw;
             }
 
             return Results.Ok(Issue(user, tokens));
@@ -107,14 +161,55 @@ public static class AuthEndpoints
         //
         // Cheap, and the only way a client holding a token can ask whether it is
         // still good without attempting a write.
-        group.MapGet("/me", (ICurrentUser currentUser, HttpContext http) =>
-            currentUser.Id is null
-                ? Results.Unauthorized()
-                : Results.Ok(new
-                {
-                    Id = currentUser.Id,
-                    Email = http.User.Identity?.Name ?? string.Empty,
-                }));
+        group.MapGet("/me", async (
+            ICurrentUser currentUser,
+            AppDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            if (currentUser.Id is not { } userId)
+            {
+                return Results.Unauthorized();
+            }
+
+            var me = await db.Users
+                .AsNoTracking()
+                .Where(u => u.Id == userId)
+                .Select(u => new MeDto(u.Id, u.Email ?? string.Empty, u.DisplayName))
+                .SingleOrDefaultAsync(cancellationToken);
+
+            return me is null ? Results.Unauthorized() : Results.Ok(me);
+        });
+
+        // UPDATE DISPLAY NAME
+        group.MapPut("/me", async (
+            UpdateMeRequest request,
+            ICurrentUser currentUser,
+            AppDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            if (currentUser.Id is not { } userId)
+            {
+                return Results.Unauthorized();
+            }
+
+            var trimmed = request.DisplayName?.Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.Length > SpaceLimits.MaxDisplayNameLength)
+            {
+                return Results.BadRequest(SpaceMessages.BadDisplayName);
+            }
+
+            var user = await db.Users.SingleOrDefaultAsync(u => u.Id == userId, cancellationToken);
+            if (user is null)
+            {
+                return Results.Unauthorized();
+            }
+
+            user.DisplayName = trimmed;
+            await db.SaveChangesAsync(cancellationToken);
+
+            return Results.Ok(new MeDto(user.Id, user.Email ?? string.Empty, user.DisplayName));
+        })
+        .RequireAuthorization();
     }
 
     /// <summary>

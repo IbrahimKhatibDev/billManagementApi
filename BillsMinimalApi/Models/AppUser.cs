@@ -14,4 +14,5 @@ namespace BillsMinimalApi.Models;
 /// </summary>
 public class AppUser : IdentityUser
 {
+    public string DisplayName { get; set; } = string.Empty;
 }

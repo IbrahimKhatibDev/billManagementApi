@@ -26,6 +26,6 @@ public class AppDbContextFactory : IDesignTimeDbContextFactory<AppDbContext>
         // filter is part of the model either way, but scaffolding a migration
         // only reads the model's shape — it never runs a query through the
         // filter — so "nobody" is the honest answer rather than a limitation.
-        return new AppDbContext(options, new NoCurrentUser());
+        return new AppDbContext(options, new NoCurrentUser(), new NoCurrentSpace());
     }
 }

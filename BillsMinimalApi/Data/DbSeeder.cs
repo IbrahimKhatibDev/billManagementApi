@@ -28,6 +28,7 @@ public static class DbSeeder
             {
                 UserName = DemoEmail,
                 Email = DemoEmail,
+                DisplayName = "Demo",
                 // There is no mail server in this stack and nothing checks the
                 // flag, but leaving it false would be a lie in the one table
                 // where the answer is knowable.
@@ -70,10 +71,37 @@ public static class DbSeeder
             await users.UpdateAsync(demo);
         }
 
-        // IgnoreQueryFilters, and scoped to the demo user by hand.
+        var personalSpace = await db.Spaces
+            .SingleOrDefaultAsync(s => s.PersonalOwnerId == demo.Id);
+
+        if (personalSpace is null)
+        {
+            var now = DateTime.UtcNow;
+            personalSpace = new Space
+            {
+                Name = "Personal",
+                IsPersonal = true,
+                PersonalOwnerId = demo.Id,
+                Version = 1,
+                CreateTime = now,
+            };
+
+            db.Spaces.Add(personalSpace);
+            await db.SaveChangesAsync();
+
+            db.SpaceMembers.Add(new SpaceMember
+            {
+                SpaceId = personalSpace.Id,
+                UserId = demo.Id,
+                JoinedAt = now,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // IgnoreQueryFilters, and scoped to the demo user's Personal space by hand.
         //
-        // Two things are going on. The ownership filter reads ICurrentUser,
-        // which is null here because startup is not a request — so without
+        // Two things are going on. The space filter reads ICurrentSpace,
+        // which is 0 here because startup is not a request — so without
         // IgnoreQueryFilters these queries match nothing and would reseed on
         // every single boot. And once the filter is off, "are there any rows" is
         // the wrong question: one registered user's data would leave the demo
@@ -81,24 +109,21 @@ public static class DbSeeder
         //
         // Bills and purchases are checked separately, so a database seeded before
         // the ledger existed still gets its demo purchases on the next boot.
-        if (!await db.Bills.IgnoreQueryFilters().AnyAsync(b => b.OwnerId == demo.Id))
+        if (!await db.Bills.IgnoreQueryFilters().AnyAsync(b => b.SpaceId == personalSpace.Id))
         {
             // CreateTime and Version are stamped by AppDbContext.StampAuditFields,
             // so they are deliberately absent here. Due dates are spread across
             // the last five months and the next one so the dashboard's monthly
             // chart and the table's pager both have real data to work with.
-            //
-            // OwnerId is not stamped: StampAuditFields takes it from the current
-            // user, and there is not one. This is the call site that assignment
-            // is written to leave alone.
             var bills = new Faker<Bill>()
-                .RuleFor(b => b.OwnerId, _ => demo.Id)
+                .RuleFor(b => b.SpaceId, _ => personalSpace.Id)
                 .RuleFor(b => b.PayeeName, f => f.Company.CompanyName())
                 .RuleFor(b => b.DueDate, f => f.Date.Between(
                     DateTime.UtcNow.AddMonths(-5),
                     DateTime.UtcNow.AddMonths(1)))
                 .RuleFor(b => b.PaymentDue, f => Math.Round(f.Random.Decimal(10, 500), 2))
-                .RuleFor(b => b.Paid, f => f.Random.Bool());
+                .RuleFor(b => b.Paid, f => f.Random.Bool())
+                .FinishWith((_, b) => b.PaidByUserId = b.Paid ? demo.Id : null);
 
             var fakeBills = bills.Generate(25);
 
@@ -115,9 +140,9 @@ public static class DbSeeder
             await db.SaveChangesAsync();
         }
 
-        if (!await db.Expenses.IgnoreQueryFilters().AnyAsync(e => e.OwnerId == demo.Id && e.BillId == null))
+        if (!await db.Expenses.IgnoreQueryFilters().AnyAsync(e => e.SpaceId == personalSpace.Id && e.BillId == null))
         {
-            db.Expenses.AddRange(DemoPurchases.Generate(demo.Id, UtcDateTime.Today));
+            db.Expenses.AddRange(DemoPurchases.Generate(personalSpace.Id, demo.Id, UtcDateTime.Today));
             await db.SaveChangesAsync();
         }
     }

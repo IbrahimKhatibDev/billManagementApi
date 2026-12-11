@@ -28,7 +28,8 @@ public sealed class CatchUpFilter : IEndpointFilter
     /// </summary>
     public static async Task CatchUpQuietlyAsync(HttpContext http)
     {
-        if (http.RequestServices.GetRequiredService<ICurrentUser>().Id is not { } ownerId)
+        var spaceId = http.RequestServices.GetRequiredService<ICurrentSpace>().Id;
+        if (spaceId <= 0)
         {
             return;
         }
@@ -39,7 +40,7 @@ public sealed class CatchUpFilter : IEndpointFilter
 
         try
         {
-            await RepeatingBills.CatchUpAsync(db, ownerId, today, http.RequestAborted);
+            await RepeatingBills.CatchUpAsync(db, spaceId, today, http.RequestAborted);
         }
         catch (Exception ex) when (!http.RequestAborted.IsCancellationRequested)
         {

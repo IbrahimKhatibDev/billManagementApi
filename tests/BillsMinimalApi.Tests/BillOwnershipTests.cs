@@ -199,8 +199,8 @@ public class BillOwnershipTests : ApiTestBase
         var storedMine = await Fixture.ReadEntityAsync(mine.Id);
         var storedTheirs = await Fixture.ReadEntityAsync(theirs.Id);
 
-        Assert.Equal(Fixture.OwnerId, storedMine!.OwnerId);
-        Assert.Equal(Fixture.OtherOwnerId, storedTheirs!.OwnerId);
+        Assert.Equal(Fixture.PersonalSpaceId, storedMine!.SpaceId);
+        Assert.Equal(Fixture.OtherPersonalSpaceId, storedTheirs!.SpaceId);
     }
 
     [Fact]
@@ -226,7 +226,7 @@ public class BillOwnershipTests : ApiTestBase
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var stored = await Fixture.ReadEntityAsync(mine.Id);
-        Assert.Equal(Fixture.OwnerId, stored!.OwnerId);
+        Assert.Equal(Fixture.PersonalSpaceId, stored!.SpaceId);
         Assert.Equal(42m, stored.PaymentDue);
 
         // Still visible to its actual owner afterwards. A bill that had drifted

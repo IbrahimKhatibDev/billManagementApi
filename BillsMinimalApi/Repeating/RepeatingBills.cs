@@ -20,13 +20,19 @@ public static class RepeatingBills
     /// having reached its date. Autopay covers bills due from today on — a bill
     /// already late when the series starts stays for you to tick off.
     /// </summary>
-    public static BillSeries Start(Bill bill, RepeatSchedule schedule, bool paysItself, DateTime today) => new()
+    public static BillSeries Start(
+        Bill bill,
+        RepeatSchedule schedule,
+        bool paysItself,
+        DateTime today,
+        string? paidByUserId = null) => new()
     {
         Unit = schedule.Unit,
         Every = schedule.Every,
         AnchorDay = bill.DueDate.Day,
         LastDueDate = bill.DueDate.Date,
         PaysItself = paysItself,
+        PaidByUserId = paysItself ? paidByUserId : null,
         AutoPaidThrough = today.Date.AddDays(-1),
     };
 
@@ -34,7 +40,12 @@ public static class RepeatingBills
     /// Applies a new schedule and Pays itself to <paramref name="series"/>. Both
     /// take effect from the next bill made; a bill that exists keeps its date.
     /// </summary>
-    public static void Change(BillSeries series, RepeatSchedule schedule, bool paysItself, DateTime today)
+    public static void Change(
+        BillSeries series,
+        RepeatSchedule schedule,
+        bool paysItself,
+        DateTime today,
+        string? paidByUserId = null)
     {
         // Weeks have no day of the month, so a series moving to months takes
         // the day it has reached. Any other change keeps the day it had.
@@ -51,22 +62,31 @@ public static class RepeatingBills
         if (paysItself && !series.PaysItself)
         {
             series.AutoPaidThrough = today.Date.AddDays(-1);
+            series.PaidByUserId = paidByUserId;
+        }
+        else if (paysItself && string.IsNullOrEmpty(series.PaidByUserId))
+        {
+            series.PaidByUserId = paidByUserId;
+        }
+        else if (!paysItself)
+        {
+            series.PaidByUserId = null;
         }
 
         series.PaysItself = paysItself;
     }
 
     /// <summary>
-    /// Brings every series of <paramref name="ownerId"/> up to date for
+    /// Brings every series of <paramref name="spaceId"/> up to date for
     /// <paramref name="today"/>: autopay first, then every bill whose date has
     /// come and the next one after today. Saves its own work, in one
-    /// transaction under a per-user lock. When it succeeds it leaves the change
+    /// transaction under a per-space lock. When it succeeds it leaves the change
     /// tracker empty; when it throws, the tracker still holds what it was
     /// working on.
     /// </summary>
     public static async Task CatchUpAsync(
         AppDbContext db,
-        string ownerId,
+        long spaceId,
         DateTime today,
         CancellationToken cancellationToken = default)
     {
@@ -82,6 +102,7 @@ public static class RepeatingBills
         // start. Running the whole unit through it means a transient failure
         // replays it from the top — hence the clear at the start of each try.
         var strategy = db.Database.CreateExecutionStrategy();
+        var lockKey = $"space:{spaceId}";
 
         await strategy.ExecuteAsync(async ct =>
         {
@@ -89,11 +110,11 @@ public static class RepeatingBills
 
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
-            // One catch-up per user at a time. The dashboard sends several reads
+            // One catch-up per space at a time. The dashboard sends several reads
             // at once: the first does the work, and the rest wait here and then
             // find nothing left. Released when the transaction ends.
             await db.Database.ExecuteSqlAsync(
-                $"SELECT pg_advisory_xact_lock(hashtext({ownerId}))",
+                $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))",
                 ct);
 
             var due = await db.BillSeries
@@ -132,6 +153,7 @@ public static class RepeatingBills
             foreach (var bill in bills.Where(b => !b.Paid && b.DueDate > series.AutoPaidThrough && b.DueDate <= today))
             {
                 bill.Paid = true;
+                bill.PaidByUserId = series.PaidByUserId;
                 bill.Version++;
 
                 // Spent on the day the bank paid it, not the day the app was opened.
@@ -162,9 +184,12 @@ public static class RepeatingBills
                 continue;
             }
 
+            // A date that has already come, in a series that pays itself,
+            // is one the bank paid on that day.
+            var isPaid = series.PaysItself && date <= today;
             var bill = new Bill
             {
-                OwnerId = series.OwnerId,
+                SpaceId = series.SpaceId,
                 Series = series,
                 PayeeName = latest.PayeeName,
                 PaymentDue = latest.PaymentDue,
@@ -172,10 +197,8 @@ public static class RepeatingBills
                 IsCardPayment = latest.IsCardPayment,
                 ChargedToCard = latest.ChargedToCard,
                 DueDate = date,
-
-                // A date that has already come, in a series that pays itself,
-                // is one the bank paid on that day.
-                Paid = series.PaysItself && date <= today,
+                Paid = isPaid,
+                PaidByUserId = isPaid ? series.PaidByUserId : null,
             };
 
             db.Bills.Add(bill);

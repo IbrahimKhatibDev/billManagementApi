@@ -40,7 +40,8 @@ public class ExpenseBackfillTests : ApiTestBase
         Assert.Equal(due, expense.Date);
         Assert.Equal(SpendingCategory.Other, expense.Category);
         Assert.True(expense.Paid);
-        Assert.Equal(Fixture.OwnerId, expense.OwnerId);
+        Assert.Equal(Fixture.PersonalSpaceId, expense.SpaceId);
+        Assert.Equal(Fixture.OwnerId, expense.PaidByUserId);
         Assert.Equal(1, expense.Version);
     }
 

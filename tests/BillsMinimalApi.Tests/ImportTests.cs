@@ -46,7 +46,8 @@ public sealed class ImportTests(PostgresApiFixture fixture) : ApiTestBase(fixtur
         Assert.Equal(D(2026, 12, 4), added.Date);
         Assert.Equal(SpendingCategory.Other, added.Category);
         Assert.True(added.Paid);
-        Assert.Equal(Fixture.OwnerId, added.OwnerId);
+        Assert.Equal(Fixture.PersonalSpaceId, added.SpaceId);
+        Assert.Equal(Fixture.OwnerId, added.PaidByUserId);
 
         // Paid through the bill's own rules: its spending is dated the bank row's day.
         Assert.True((await Fixture.ReadEntityAsync(rogers.Id))!.Paid);

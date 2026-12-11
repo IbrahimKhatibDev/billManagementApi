@@ -46,7 +46,8 @@ public sealed class RepeatRoutesTests(PostgresApiFixture fixture) : ApiTestBase(
         Assert.Equal(1, series.AnchorDay);
         Assert.Equal(D(2027, 1, 1), series.LastDueDate);
         Assert.Equal(D(2026, 12, 9), series.AutoPaidThrough);
-        Assert.Equal(Fixture.OwnerId, series.OwnerId);
+        Assert.Equal(Fixture.PersonalSpaceId, series.SpaceId);
+        Assert.Equal(Fixture.OwnerId, series.PaidByUserId);
     }
 
     [Fact]

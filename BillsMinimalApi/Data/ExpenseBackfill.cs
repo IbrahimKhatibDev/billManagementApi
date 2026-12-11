@@ -17,11 +17,12 @@ namespace BillsMinimalApi.Data;
 public static class ExpenseBackfill
 {
     public const string Sql = """
-        INSERT INTO "Expenses" ("OwnerId", "Merchant", "Date", "Total", "Category", "Paid", "BillId", "Version", "CreateTime")
-        SELECT b."OwnerId", b."PayeeName", b."DueDate", b."PaymentDue", b."Category", TRUE, b."Id", 1, now()
+        INSERT INTO "Expenses" ("SpaceId", "PaidByUserId", "Merchant", "Date", "Total", "Category", "Paid", "BillId", "Version", "CreateTime")
+        SELECT b."SpaceId", b."PaidByUserId", b."PayeeName", b."DueDate", b."PaymentDue", b."Category", TRUE, b."Id", 1, now()
         FROM "Bills" AS b
         WHERE b."Paid"
           AND NOT b."IsCardPayment"
+          AND b."PaidByUserId" IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM "Expenses" AS e WHERE e."BillId" = b."Id");
         """;
 }

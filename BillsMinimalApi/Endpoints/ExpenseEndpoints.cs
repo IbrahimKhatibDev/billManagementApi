@@ -1,3 +1,4 @@
+using BillsMinimalApi.Auth;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
@@ -85,9 +86,11 @@ public static class ExpenseEndpoints
         });
 
         // POST
-        group.MapPost("/", async (ExpenseDto dto, AppDbContext db) =>
+        group.MapPost("/", async (ExpenseDto dto, AppDbContext db, ICurrentUser currentUser) =>
         {
             var entity = ExpenseMapper.ToNewEntity(dto);
+            entity.PaidByUserId = currentUser.Id ?? throw new InvalidOperationException(
+                "Cannot insert an Expense with no authenticated user.");
             db.Expenses.Add(entity);
             await db.SaveChangesAsync();
 
