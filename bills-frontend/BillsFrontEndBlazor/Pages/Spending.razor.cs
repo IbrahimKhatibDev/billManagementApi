@@ -79,6 +79,9 @@ namespace BillsFrontEndBlazor.Pages
 
         private bool _isRetryingUpload;
 
+        /// <summary>The import sheet is open.</summary>
+        private bool _isImporting;
+
         private sealed record PendingUpload(long ExpenseId, string Merchant, IReadOnlyList<ScannedPhoto> Photos);
 
         private sealed record ExpenseSection(DateTime Month, string Title, List<Expense> Expenses, decimal Total);
@@ -423,6 +426,32 @@ namespace BillsFrontEndBlazor.Pages
             _formFromBill = false;
             _formPhotos = null;
             _formReading = null;
+        }
+
+        // -- Importing ----------------------------------------------------------------
+
+        private void OpenImport()
+        {
+            DisarmPaid();
+            _isImporting = true;
+        }
+
+        /// <summary>Closes the sheet and reloads. Closing during Import cancels
+        /// the request, but the API may already have saved it, and the page
+        /// should show what it holds. Import is idempotent, so nothing doubles.</summary>
+        private async Task CloseImport()
+        {
+            _isImporting = false;
+            await LoadAsync();
+        }
+
+        /// <summary>Closes the sheet, says what the import did, and reloads the
+        /// page, which now holds the added rows.</summary>
+        private async Task OnImportedAsync(ImportOutcome outcome)
+        {
+            _isImporting = false;
+            Toasts.ShowSuccess(outcome.Describe());
+            await LoadAsync();
         }
 
         // -- Scanning -----------------------------------------------------------------

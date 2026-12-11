@@ -79,12 +79,16 @@
     width: 100%;
 }
 
-/* Scan receipt and Add expense, side by side at every width. Equal halves on
-   a phone, so each is a full thumb wide. */
+/* Scan receipt and Import side by side in equal halves on a phone, so each is
+   a full thumb wide, with Add expense the width of both under them. */
 .actions {
     display: grid;
     gap: .5rem;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.actions > .add:last-child {
+    grid-column: 1 / -1;
 }
 
 /* Scan receipt is a label, not a button: the file input inside it is what a

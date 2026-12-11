@@ -1,0 +1,1030 @@
+@using System.Globalization
+@using System.Net
+@inject ImportService Imports
+@inject ToastService Toasts
+@implements IDisposable
+
+@* Bringing a bank's CSV export in, in three steps: From and File, "Is this
+   right?" when the columns need confirming, then Preview and Import.
+
+   The page renders this only while it is open, so each Import starts at the
+   account picker. Nothing is saved until Import: the file is read by the API
+   and forgotten, and only the rows' decisions come back with Import.
+
+   Full screen on a phone, a centred dialog when there is room: the same
+   Bootstrap classes, driven the same way, as ReceiptScanSheet. *@
+<div class="modal fade show d-block" tabindex="-1" role="dialog" aria-label="@Title"
+     style="background-color: var(--scrim);">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+        <div class="modal-content">
+
+            <div class="modal-header">
+                <h5 class="modal-title">@Title</h5>
+                <button type="button" class="btn-close" aria-label="Close" @onclick="CloseAsync"></button>
+            </div>
+
+            <div class="modal-body">
+
+                @if (_error is not null)
+                {
+                    <div class="alert alert-danger" role="alert">
+                        <p class="mb-0">@_error</p>
+                        @if (_canReadAgain)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-danger mt-2" disabled="@_busy"
+                                    @onclick="ReadAgainAsync">
+                                Read again
+                            </button>
+                        }
+                        @if (_step == Step.Choose && !_loadingAccounts && _accounts.Count == 0 && !_addingAccount)
+                        {
+                            @* The first load failed: no account to choose and no form to add one. *@
+                            <button type="button" class="btn btn-sm btn-outline-danger mt-2" disabled="@_busy"
+                                    @onclick="TryLoadAgainAsync">
+                                Try again
+                            </button>
+                        }
+                    </div>
+                }
+
+                @if (_step == Step.Choose)
+                {
+                    @if (_loadingAccounts)
+                    {
+                        <p class="status" role="status">
+                            <span class="spinner-border spinner-border-sm me-2"></span>
+                            Loading your accounts…
+                        </p>
+                    }
+                    else
+                    {
+                        <label class="form-label" for="import-account">From</label>
+                        <div class="from">
+                            <select id="import-account" class="form-select" value="@AccountValue" disabled="@_busy"
+                                    @onchange="OnAccountChanged">
+                                @foreach (var option in _accounts)
+                                {
+                                    <option value="@option.Id">@option.Name</option>
+                                }
+                                <option value="@NewValue">+ New account…</option>
+                            </select>
+
+                            @if (Chosen is { } chosen)
+                            {
+                                <button type="button" class="more" aria-label="Rename or delete @chosen.Name"
+                                        aria-expanded="@(_menuOpen ? "true" : "false")" disabled="@_busy"
+                                        @onclick="ToggleMenu">
+                                    <Icon Name="dots-three" Size="20" />
+                                </button>
+                            }
+                        </div>
+
+                        @if (_addingAccount)
+                        {
+                            <div class="panel">
+                                <label class="form-label" for="import-new-name">Account name</label>
+                                <input id="import-new-name" class="form-control" autocomplete="off"
+                                       maxlength="@ImportLimits.MaxNameLength" placeholder="TD Visa" @bind="_newName" />
+
+                                <label class="form-label" for="import-new-kind">Kind</label>
+                                <select id="import-new-kind" class="form-select" @bind="_newKind">
+                                    <option value="@AccountKind.Chequing">@AccountKind.Chequing.DisplayName()</option>
+                                    <option value="@AccountKind.CreditCard">@AccountKind.CreditCard.DisplayName()</option>
+                                </select>
+
+                                <button type="button" class="btn btn-outline-primary" disabled="@_busy"
+                                        @onclick="AddAccountAsync">
+                                    Add
+                                </button>
+                            </div>
+                        }
+                        else if (Chosen is { } current)
+                        {
+                            @if (_menuOpen)
+                            {
+                                <div class="panel menu">
+                                    <button type="button" class="btn btn-outline-secondary" @onclick="StartRename">
+                                        Rename
+                                    </button>
+                                    <button type="button" class="btn btn-outline-danger" @onclick="StartDelete">
+                                        Delete
+                                    </button>
+                                </div>
+                            }
+
+                            @if (_renaming)
+                            {
+                                <div class="panel">
+                                    <label class="form-label" for="import-rename">Account name</label>
+                                    <input id="import-rename" class="form-control" autocomplete="off"
+                                           maxlength="@ImportLimits.MaxNameLength" @bind="_renameName" />
+
+                                    <label class="form-label" for="import-rename-kind">Kind</label>
+                                    <select id="import-rename-kind" class="form-select" @bind="_renameKind">
+                                        <option value="@AccountKind.Chequing">@AccountKind.Chequing.DisplayName()</option>
+                                        <option value="@AccountKind.CreditCard">@AccountKind.CreditCard.DisplayName()</option>
+                                    </select>
+
+                                    <div class="buttons">
+                                        <button type="button" class="btn btn-secondary" disabled="@_busy" @onclick="CloseMenu">
+                                            Cancel
+                                        </button>
+                                        <button type="button" class="btn btn-outline-primary" disabled="@_busy"
+                                                @onclick="RenameAsync">
+                                            Save
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+
+                            @if (_confirmingDelete)
+                            {
+                                <div class="panel">
+                                    <p class="mb-0">Delete @current.Name? The expenses it imported stay.</p>
+                                    <div class="buttons">
+                                        <button type="button" class="btn btn-secondary" disabled="@_busy" @onclick="CloseMenu">
+                                            Keep
+                                        </button>
+                                        <button type="button" class="btn btn-danger" disabled="@_busy"
+                                                @onclick="DeleteAccountAsync">
+                                            Delete
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+
+                            <label class="file @(_busy ? "is-disabled" : null)">
+                                <Icon Name="file-csv" Size="18" Class="me-1" />
+                                @(_busy ? "Reading…" : "Choose your bank's CSV file")
+                                <InputFile @key="_inputKey" class="visually-hidden" accept=".csv,text/csv"
+                                           disabled="@_busy" OnChange="OnFileChosenAsync" />
+                            </label>
+                            <p class="hint">Download it from your bank's website. Nothing is saved until you tap Import.</p>
+                        }
+                    }
+                }
+                else if (_step == Step.Confirm && _reading is { } reading)
+                {
+                    <p class="lede">Check that these rows read the way your bank shows them.</p>
+
+                    @if (reading.Sample.Count == 0)
+                    {
+                        <p class="problem" role="status">No rows can be read this way.</p>
+                    }
+                    else
+                    {
+                        <table class="sample">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Date</th>
+                                    <th scope="col">Description</th>
+                                    <th scope="col" class="num">Amount</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in reading.Sample)
+                                {
+                                    <tr @key="row.Line">
+                                        <td class="when">@row.Date.ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</td>
+                                        <td class="desc">@row.Description</td>
+                                        <td class="num">@Money.Format(row.Amount)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                        <p class="hint">Purchases show as plain amounts; refunds and money in with a minus sign.</p>
+                    }
+
+                    <h6 class="section">Columns</h6>
+                    <ul class="columns">
+                        @foreach (var column in reading.Columns)
+                        {
+                            var index = column.Index;
+
+                            <li @key="index">
+                                <span class="column-text">
+                                    <span class="column-name">@column.Header</span>
+                                    <span class="column-sample">@column.Sample</span>
+                                </span>
+                                <select class="form-select" aria-label="What @column.Header holds"
+                                        value="@_roles[index]" disabled="@_busy"
+                                        @onchange="@(e => OnRoleChangedAsync(index, e))">
+                                    @foreach (var role in ImportNames.Roles)
+                                    {
+                                        <option value="@role">@role.DisplayName()</option>
+                                    }
+                                </select>
+                            </li>
+                        }
+                    </ul>
+
+                    <label class="form-label" for="import-order">Dates are</label>
+                    <select id="import-order" class="form-select" value="@_order" disabled="@_busy"
+                            @onchange="OnOrderChangedAsync">
+                        @foreach (var order in ImportNames.Orders)
+                        {
+                            <option value="@order">@order.DisplayName()</option>
+                        }
+                    </select>
+
+                    @if (_roles.Count(r => r == ColumnRole.Amount) == 1)
+                    {
+                        <label class="form-label mt-2" for="import-sign">Money out shows as</label>
+                        <select id="import-sign" class="form-select" value="@(_moneyOutIsNegative ? Negative : Positive)"
+                                disabled="@_busy" @onchange="OnSignChangedAsync">
+                            <option value="@Negative">negative (−4.35)</option>
+                            <option value="@Positive">positive (4.35)</option>
+                        </select>
+                    }
+
+                    @if (_layoutProblem is not null)
+                    {
+                        <p class="problem" role="alert">@_layoutProblem</p>
+                    }
+                }
+                else if (_step == Step.Preview && _reading is { } preview)
+                {
+                    <p class="heading">@PreviewHeading</p>
+
+                    @if (PreviewNote is { } note)
+                    {
+                        <p class="hint">@note</p>
+                    }
+
+                    @if (_rows.Count == 0)
+                    {
+                        <p class="status">Nothing new in this file.</p>
+                    }
+
+                    @foreach (var group in Groups)
+                    {
+                        var rows = _rows.Where(r => r.Shown == group).ToList();
+
+                        if (rows.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        var ticked = rows.Where(r => r.Ticked).Sum(r => r.Row.Amount);
+
+                        <details @key="group" class="group" open="@(group == ImportGroup.New)">
+                            <summary>
+                                <span class="title">@GroupName(group)</span>
+                                <span class="count">@rows.Count</span>
+                                @if (group != ImportGroup.LeftOut)
+                                {
+                                    <span class="sum">@Money.Format(ticked)</span>
+                                }
+                            </summary>
+
+                            <ul class="rows">
+                                @foreach (var row in rows)
+                                {
+                                    <li @key="row" class="@(row.Ticked ? null : "off")">
+                                        <label class="tick">
+                                            <input type="checkbox" class="form-check-input" checked="@row.Ticked"
+                                                   disabled="@_busy" aria-label="Import @row.Row.Description"
+                                                   @onchange="@(() => row.Toggle())" />
+                                        </label>
+
+                                        <span class="name">
+                                            @if (row.Shown == ImportGroup.New)
+                                            {
+                                                <InlineEdit Kind="InlineEditKind.Text"
+                                                            Display="@row.StoreName"
+                                                            Label="@($"store name for {row.Row.Description}")"
+                                                            Payee="@row.StoreName"
+                                                            Disabled="@_busy"
+                                                            PayeeCommitted="@(name => Rename(row, name))" />
+                                            }
+                                            else if (row.Shown == ImportGroup.LeftOut)
+                                            {
+                                                @row.Row.Description
+                                            }
+                                            else
+                                            {
+                                                @row.StoreName
+                                            }
+                                        </span>
+
+                                        <span class="amount">@Money.Format(row.Row.Amount)</span>
+
+                                        <span class="meta">
+                                            <span class="date">@Day(row.Row.Date)</span>
+                                            @if (row.Shown == ImportGroup.New)
+                                            {
+                                                <CategoryPicker Value="@row.Category"
+                                                                Label="@($"category for {row.StoreName}")"
+                                                                Disabled="@_busy"
+                                                                Changed="@(choice => SetCategory(row, choice))" />
+                                            }
+                                            @if (row.Reason.Length > 0)
+                                            {
+                                                <span class="@(row.Reason == ImportReasons.Refund ? "tag" : "reason")">@row.Reason</span>
+                                            }
+                                        </span>
+                                    </li>
+                                }
+                            </ul>
+                        </details>
+                    }
+
+                    @if (preview.Unreadable.Count > 0)
+                    {
+                        <p class="hint">
+                            Couldn't read @(preview.Unreadable.Count == 1 ? "line" : "lines")
+                            @string.Join(", ", preview.Unreadable).
+                        </p>
+                    }
+                }
+
+            </div>
+
+            @* Stays in view: the dialog body scrolls, the footer does not. *@
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="CloseAsync">
+                    Cancel
+                </button>
+
+                @if (_step == Step.Confirm)
+                {
+                    <button type="button" class="btn btn-primary"
+                            disabled="@(_busy || _layoutProblem is not null || _choicesUnread || _reading is not { Sample.Count: > 0 })"
+                            @onclick="ConfirmLayout">
+                        Looks right
+                    </button>
+                }
+                else if (_step == Step.Preview)
+                {
+                    <button type="button" class="btn btn-primary" disabled="@(_busy || ImportCount == 0)"
+                            @onclick="ImportAsync">
+                        @if (_busy)
+                        {
+                            <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                        }
+                        Import @ImportCount
+                    </button>
+                }
+            </div>
+
+        </div>
+    </div>
+</div>
+
+@code {
+    private enum Step
+    {
+        Choose,
+        Confirm,
+        Preview,
+    }
+
+    /// <summary>The From select's last choice. Cannot parse as an id.</summary>
+    private const string NewValue = "new";
+
+    private const string Negative = "negative";
+
+    private const string Positive = "positive";
+
+    private const string LayoutProblem =
+        "Choose one Date column, at least one Description, and an Amount column or a Money out and Money in pair.";
+
+    private static readonly ImportGroup[] Groups = { ImportGroup.New, ImportGroup.Recorded, ImportGroup.LeftOut };
+
+    /// <summary>Raised with what Import did. The page closes the sheet, says
+    /// so in a toast, and reloads.</summary>
+    [Parameter]
+    public EventCallback<ImportOutcome> OnImported { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    /// <summary>Cancelled when the sheet goes (the page closed it, or the tab
+    /// did), so no answer arrives for a component that is gone.</summary>
+    private readonly CancellationTokenSource _lifetime = new();
+
+    private bool _disposed;
+
+    private Step _step = Step.Choose;
+
+    private List<BankAccountDto> _accounts = new();
+    private bool _loadingAccounts = true;
+    private long? _accountId;
+    private bool _addingAccount;
+    private string _newName = string.Empty;
+    private AccountKind _newKind = AccountKind.Chequing;
+
+    private bool _menuOpen;
+    private bool _renaming;
+    private string _renameName = string.Empty;
+    private AccountKind _renameKind;
+    private bool _confirmingDelete;
+
+    /// <summary>Changing it replaces the file input, which is the only way to
+    /// empty one: otherwise choosing the same file twice fires no change.</summary>
+    private int _inputKey;
+
+    /// <summary>The file, kept here for reading again with other choices. It
+    /// never leaves this circuit except to be read by the API.</summary>
+    private byte[]? _bytes;
+
+    private ImportReading? _reading;
+
+    /// <summary>The confirm step's choices, kept apart from the reading so an
+    /// unfinished combination stays on screen while it is being fixed.</summary>
+    private List<ColumnRole> _roles = new();
+    private DateOrder _order;
+    private bool _moneyOutIsNegative = true;
+    private string? _layoutProblem;
+
+    /// <summary>The choices on screen were not read: a re-read failed, so the
+    /// reading is of an earlier choice. Looks right waits for one that works.</summary>
+    private bool _choicesUnread;
+
+    private List<ImportPreviewRow> _rows = new();
+
+    private bool _busy;
+
+    /// <summary>A column, date order or sign choice came in while a read ran.</summary>
+    private bool _readQueued;
+    private string? _error;
+    private bool _canReadAgain;
+
+    private BankAccountDto? Chosen => _addingAccount ? null : _accounts.FirstOrDefault(a => a.Id == _accountId);
+
+    private string AccountValue => Chosen?.Id.ToString(CultureInfo.InvariantCulture) ?? NewValue;
+
+    private string Title => _step switch
+    {
+        Step.Confirm => "Is this right?",
+        Step.Preview => "Preview",
+        _ => "Import from your bank",
+    };
+
+    /// <summary>Ticked New and Already recorded rows.</summary>
+    private int ImportCount => _rows.Count(r => r.Counts);
+
+    /// <summary>"Chequing · Dec 1 – Dec 14 · 5 rows".</summary>
+    private string PreviewHeading
+    {
+        get
+        {
+            var name = Chosen?.Name ?? string.Empty;
+
+            if (_rows.Count == 0)
+            {
+                return $"{name} · 0 rows";
+            }
+
+            var first = _rows.Min(r => r.Row.Date);
+            var last = _rows.Max(r => r.Row.Date);
+            var span = first == last ? Day(first) : $"{Day(first)} – {Day(last)}";
+
+            return $"{name} · {span} · {_rows.Count} {(_rows.Count == 1 ? "row" : "rows")}";
+        }
+    }
+
+    /// <summary>"2 already imported · 1 couldn't be read", leaving out a part
+    /// that is 0, or null when both are.</summary>
+    private string? PreviewNote
+    {
+        get
+        {
+            if (_reading is not { } reading)
+            {
+                return null;
+            }
+
+            var parts = new List<string>();
+
+            if (reading.AlreadyImported > 0)
+            {
+                parts.Add($"{reading.AlreadyImported} already imported");
+            }
+
+            if (reading.Unreadable.Count > 0)
+            {
+                parts.Add($"{reading.Unreadable.Count} couldn't be read");
+            }
+
+            return parts.Count == 0 ? null : string.Join(" · ", parts);
+        }
+    }
+
+    private static string Day(DateTime date) => date.ToString("MMM d", CultureInfo.InvariantCulture);
+
+    private static string GroupName(ImportGroup group) => group switch
+    {
+        ImportGroup.Recorded => "Already recorded",
+        ImportGroup.LeftOut => "Left out",
+        _ => "New",
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAccountsAsync();
+        _loadingAccounts = false;
+    }
+
+    /// <summary>After a failed first load, which leaves nothing to choose.</summary>
+    private async Task TryLoadAgainAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        // LoadAccountsAsync keeps the error it finds; this one is the failure
+        // being retried, and must not outlive a success.
+        _error = null;
+        _loadingAccounts = true;
+
+        try
+        {
+            await LoadAccountsAsync();
+        }
+        finally
+        {
+            _loadingAccounts = false;
+        }
+    }
+
+    /// <summary>Loads your accounts, keeping the chosen one when it is still
+    /// there. With none, the New account form is open.</summary>
+    private async Task LoadAccountsAsync()
+    {
+        var error = _error;
+        var result = await CallAsync(ct => Imports.GetAccountsAsync(ct));
+
+        if (result is null)
+        {
+            return;
+        }
+
+        if (result.Value is not { } accounts)
+        {
+            _error = result.ToMessage();
+            return;
+        }
+
+        // A reload after a refusal keeps the refusal's sentence on screen.
+        _error = error;
+        _accounts = accounts;
+
+        if (_accounts.All(a => a.Id != _accountId))
+        {
+            _accountId = _accounts.FirstOrDefault()?.Id;
+        }
+
+        _addingAccount = _accounts.Count == 0;
+    }
+
+    /// <summary>
+    /// Runs one call with the sheet busy and the last error cleared. Null when
+    /// the sheet went while it ran: there is nobody left to show anything to.
+    /// </summary>
+    private async Task<ImportResult<T>?> CallAsync<T>(Func<CancellationToken, Task<ImportResult<T>>> call)
+    {
+        // One call at a time: a second tap can arrive before the first has
+        // disabled its button in the browser. Nothing happened, as for null below.
+        if (_busy || _disposed)
+        {
+            return null;
+        }
+
+        _busy = true;
+        _error = null;
+        _canReadAgain = false;
+
+        try
+        {
+            return await call(_lifetime.Token);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    // -- Accounts -----------------------------------------------------------------
+
+    private void OnAccountChanged(ChangeEventArgs e)
+    {
+        var value = e.Value?.ToString();
+
+        CloseMenu();
+        _error = null;
+
+        if (value == NewValue)
+        {
+            _addingAccount = true;
+            return;
+        }
+
+        if (long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+        {
+            _accountId = id;
+            _addingAccount = false;
+        }
+    }
+
+    private async Task AddAccountAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        var name = _newName.Trim();
+
+        if (name.Length is 0 or > ImportLimits.MaxNameLength)
+        {
+            _error = ImportMessages.BadName;
+            return;
+        }
+
+        var result = await CallAsync(ct => Imports.CreateAccountAsync(name, _newKind, ct));
+
+        if (result is null)
+        {
+            return;
+        }
+
+        if (result.Value is not { } created)
+        {
+            _error = result.ToMessage();
+            return;
+        }
+
+        _accounts = _accounts
+            .Append(created)
+            .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a => a.Id)
+            .ToList();
+
+        _accountId = created.Id;
+        _addingAccount = false;
+        _newName = string.Empty;
+        _newKind = AccountKind.Chequing;
+    }
+
+    private void ToggleMenu()
+    {
+        var open = !_menuOpen;
+        CloseMenu();
+        _menuOpen = open;
+    }
+
+    private void CloseMenu()
+    {
+        _menuOpen = false;
+        _renaming = false;
+        _confirmingDelete = false;
+    }
+
+    private void StartRename()
+    {
+        if (Chosen is not { } account)
+        {
+            return;
+        }
+
+        CloseMenu();
+        _renaming = true;
+        _renameName = account.Name;
+        _renameKind = account.Kind;
+    }
+
+    private void StartDelete()
+    {
+        CloseMenu();
+        _confirmingDelete = true;
+    }
+
+    private async Task RenameAsync()
+    {
+        if (_busy || Chosen is not { } account)
+        {
+            return;
+        }
+
+        var name = _renameName.Trim();
+
+        if (name.Length is 0 or > ImportLimits.MaxNameLength)
+        {
+            _error = ImportMessages.BadName;
+            return;
+        }
+
+        var changed = new BankAccountDto { Id = account.Id, Name = name, Kind = _renameKind, Version = account.Version };
+        var result = await CallAsync(ct => Imports.UpdateAccountAsync(changed, ct));
+
+        if (result is null)
+        {
+            return;
+        }
+
+        if (result.Value is not { } saved)
+        {
+            _error = result.ToMessage();
+
+            // A name you already use keeps the form open to change it. Any
+            // other refusal means the list is out of date: it is read again.
+            if (result.Message != ImportMessages.NameTaken && result.Status != HttpStatusCode.BadRequest)
+            {
+                CloseMenu();
+                await LoadAccountsAsync();
+            }
+
+            return;
+        }
+
+        _accounts = _accounts
+            .Select(a => a.Id == saved.Id ? saved : a)
+            .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a => a.Id)
+            .ToList();
+
+        CloseMenu();
+    }
+
+    private async Task DeleteAccountAsync()
+    {
+        if (Chosen is not { } account)
+        {
+            return;
+        }
+
+        var result = await CallAsync(ct => Imports.DeleteAccountAsync(account.Id, ct));
+
+        if (result is null)
+        {
+            return;
+        }
+
+        // Not found is gone all the same.
+        if (!result.Success && result.Status != HttpStatusCode.NotFound)
+        {
+            _error = result.ToMessage();
+            return;
+        }
+
+        _accounts = _accounts.Where(a => a.Id != account.Id).ToList();
+        _accountId = _accounts.FirstOrDefault()?.Id;
+        _addingAccount = _accounts.Count == 0;
+        CloseMenu();
+
+        Toasts.ShowSuccess($"Deleted {account.Name}");
+    }
+
+    // -- Reading ------------------------------------------------------------------
+
+    /// <summary>Choosing a file reads it at once.</summary>
+    private async Task OnFileChosenAsync(InputFileChangeEventArgs e)
+    {
+        if (_busy || Chosen is null)
+        {
+            _inputKey++;
+            return;
+        }
+
+        if (e.File.Size > ImportLimits.MaxBytes)
+        {
+            _error = ImportMessages.TooLarge;
+            _inputKey++;
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+
+        try
+        {
+            await using var stream = e.File.OpenReadStream(ImportLimits.MaxBytes, _lifetime.Token);
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer, _lifetime.Token);
+            _bytes = buffer.ToArray();
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone; there is no one to tell.
+            return;
+        }
+        catch (Exception)
+        {
+            // Deliberately broad, as in ReceiptScanSheet: it is the user's own
+            // file and the browser may fail on it in any way. It must never
+            // escape and take the circuit down.
+            _bytes = null;
+            _error = "That file couldn't be opened. Choose it again.";
+            return;
+        }
+        finally
+        {
+            _busy = false;
+
+            // After the read, not before: the stream is read through the input
+            // element, which a new key removes.
+            _inputKey++;
+        }
+
+        await ReadAsync(layout: null);
+    }
+
+    /// <summary>
+    /// Reads the file with <paramref name="layout"/>, or the account's way when
+    /// null. From the first step it goes on to the step the reading asks for;
+    /// the confirm step stays where it is; the preview is built again.
+    /// </summary>
+    private async Task ReadAsync(ImportLayout? layout)
+    {
+        if (_bytes is not { } bytes || Chosen is not { } account)
+        {
+            return;
+        }
+
+        var result = await CallAsync(ct => Imports.ReadAsync(account.Id, bytes, layout, ct));
+
+        if (result is null)
+        {
+            return;
+        }
+
+        if (result.Value is not { } reading)
+        {
+            _error = result.ToMessage();
+            return;
+        }
+
+        _reading = reading;
+        _choicesUnread = false;
+
+        if (_step == Step.Choose && reading.NeedsConfirming)
+        {
+            StartConfirming(reading.Layout);
+        }
+        else if (_step != Step.Confirm)
+        {
+            ShowPreview(reading);
+        }
+    }
+
+    /// <summary>After a refusal: the same file, read the same way, against how
+    /// things are now.</summary>
+    private Task ReadAgainAsync() => ReadAsync(_reading?.Layout);
+
+    private void StartConfirming(ImportLayout layout)
+    {
+        _roles = layout.Roles().ToList();
+        _order = layout.DateOrder;
+        _moneyOutIsNegative = layout.MoneyOutIsNegative;
+        _layoutProblem = null;
+        _choicesUnread = false;
+        _step = Step.Confirm;
+    }
+
+    private Task OnRoleChangedAsync(int column, ChangeEventArgs e)
+    {
+        if (Enum.TryParse<ColumnRole>(e.Value?.ToString(), out var role))
+        {
+            _roles[column] = role;
+        }
+
+        return ReadWithChoicesAsync();
+    }
+
+    private Task OnOrderChangedAsync(ChangeEventArgs e)
+    {
+        if (Enum.TryParse<DateOrder>(e.Value?.ToString(), out var order))
+        {
+            _order = order;
+        }
+
+        return ReadWithChoicesAsync();
+    }
+
+    private Task OnSignChangedAsync(ChangeEventArgs e)
+    {
+        _moneyOutIsNegative = e.Value?.ToString() != Positive;
+        return ReadWithChoicesAsync();
+    }
+
+    /// <summary>Changing any choice reads the file again that way, once the
+    /// choices make a layout.</summary>
+    private async Task ReadWithChoicesAsync()
+    {
+        if (_reading is null)
+        {
+            return;
+        }
+
+        // A choice made while a read runs is kept, and read when that one ends,
+        // so the last choice is the last reading.
+        if (_busy)
+        {
+            _readQueued = true;
+            return;
+        }
+
+        do
+        {
+            _readQueued = false;
+
+            var layout = _reading.Layout.WithRoles(_roles, _order, _moneyOutIsNegative);
+            _layoutProblem = layout is null ? LayoutProblem : null;
+
+            if (layout is not null)
+            {
+                _choicesUnread = true;
+                await ReadAsync(layout);
+            }
+        }
+        while (_readQueued && !_disposed && _reading is not null);
+    }
+
+    private void ConfirmLayout()
+    {
+        if (_reading is { } reading && _layoutProblem is null)
+        {
+            ShowPreview(reading);
+        }
+    }
+
+    // -- Preview ------------------------------------------------------------------
+
+    /// <summary>The reading's rows as the preview shows them. A row read again
+    /// keeps the store name and category you gave it.</summary>
+    private void ShowPreview(ImportReading reading)
+    {
+        var before = _rows.ToDictionary(r => r.Row.Line);
+
+        _rows = reading.Rows.Select(r => new ImportPreviewRow(r)).ToList();
+
+        foreach (var row in _rows)
+        {
+            if (before.TryGetValue(row.Row.Line, out var earlier))
+            {
+                row.StoreName = earlier.StoreName;
+                row.Category = earlier.Category;
+            }
+        }
+
+        _step = Step.Preview;
+    }
+
+    private static void Rename(ImportPreviewRow row, string name) =>
+        row.StoreName = name.Length > ImportLimits.MaxStoreNameLength
+            ? name[..ImportLimits.MaxStoreNameLength].TrimEnd()
+            : name;
+
+    private static void SetCategory(ImportPreviewRow row, CategoryChoice choice) => row.Category = choice.Category;
+
+    private async Task ImportAsync()
+    {
+        if (_reading is not { } reading || Chosen is not { } account || ImportCount == 0)
+        {
+            return;
+        }
+
+        var request = new ImportRequest
+        {
+            AccountId = account.Id,
+            Layout = reading.Layout,
+            Rows = _rows.Select(r => r.ToDecision()).ToList(),
+        };
+
+        var result = await CallAsync(ct => Imports.ImportAsync(request, ct));
+
+        if (result is null)
+        {
+            return;
+        }
+
+        if (result.Value is not { } outcome)
+        {
+            // The sheet stays open with everything as you set it.
+            _error = result.ToMessage();
+            _canReadAgain = result.Status == HttpStatusCode.Conflict;
+            return;
+        }
+
+        await OnImported.InvokeAsync(outcome);
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

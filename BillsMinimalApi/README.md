@@ -40,9 +40,20 @@ BillsMinimalApi/
 │   └── ExpenseDto.cs             the expense and its items
 ├── Endpoints/
 │   ├── AuthEndpoints.cs          /auth/register, /auth/login, /auth/me
+│   ├── BankAccountEndpoints.cs   the bank accounts route group
 │   ├── BillEndPoints.cs          the bills route group
 │   ├── ExpenseEndpoints.cs       the expenses route group
-│   └── HealthEndpoints.cs        /health/live, /health/ready
+│   ├── HealthEndpoints.cs        /health/live, /health/ready
+│   └── ImportEndpoints.cs        reading a bank file, and importing it
+├── Importing/
+│   ├── CsvTable.cs               bytes to a table: encoding, separator, quotes, lines above
+│   ├── ImportValues.cs           money and dates the way Canadian banks write them
+│   ├── ImportText.cs             words, store names, keys and fingerprints
+│   ├── LayoutGuess.cs            recognising the date, amount and description columns
+│   ├── BankRowReader.cs          a table and a layout to rows
+│   ├── ImportSorting.cs          New, Already recorded and Left out, and learning
+│   ├── ImportReads.cs            what a file is sorted against
+│   └── BankImporter.cs           the import transaction
 ├── Logging/
 │   ├── CorrelationId.cs          the per-request id, and the header allowlist
 │   └── LoggingSetup.cs           Serilog sinks, levels, request logging
@@ -50,6 +61,8 @@ BillsMinimalApi/
 ├── Migrations/                   EF Core migrations (PostgreSQL dialect)
 ├── Models/
 │   ├── AppUser.cs                the Identity user
+│   ├── BankAccount.cs            an account a bank file comes from
+│   ├── BankRow.cs                one imported row, and what became of it
 │   ├── bill.cs                   the entity
 │   ├── Expense.cs                a purchase
 │   └── ExpenseItem.cs            one line of a purchase
@@ -820,8 +833,12 @@ ids exist. Each marked expense has its `version` incremented, so a form left ope
 on one gets the 409 instead of writing the old status back. It is one call rather
 than a `PUT` per row because a `PUT` has to carry every item.
 
+**Refunds.** A total may be negative — money back — but never zero: the API
+answers 400 with "The total can't be zero." A refund counts against the month's
+spending and its category, and lowers the pending figure when it is pending.
+
 **Validation** is the same 400 problem document as for bills: `merchant` is
-required and at most 255 characters, `date` is required, `total` must be above
+required and at most 255 characters, `date` is required, `total` must not be
 zero, `category` must be a defined category, and there are at most 200 items,
 each with a required `name` of at most 255 characters. An item's `amount` may be
 negative, for a coupon or a discount line.
@@ -1032,6 +1049,72 @@ so the web app can tell a date clash from a stale version, which are both **409*
 "Today" is the UTC date, as everywhere else here, until the Hosting project sets
 a time zone.
 
+#### Bank accounts and imports
+
+| Method | Route | What it does |
+|---|---|---|
+| `GET` | `/restapi/bank-accounts` | Your accounts by name: `id`, `name`, `kind` (0 chequing, 1 credit card), `hasLayout`, `version` |
+| `POST` | `/restapi/bank-accounts` | Add one; 400 for a name outside 1–60 characters or an unknown kind, 409 for a name you already use (ignoring case) |
+| `PUT` | `/restapi/bank-accounts/{id}` | Rename it and set its kind; 409 on a stale `version` or a name you already use |
+| `DELETE` | `/restapi/bank-accounts/{id}` | Delete it and its imported rows. The expenses it added and the bills it paid stay; 204 |
+| `POST` | `/restapi/imports/read` | Read a file and sort its rows. Stores nothing; 404 for an account that isn't yours |
+| `POST` | `/restapi/imports` | Import a previewed file in one transaction; 404 for an account that isn't yours |
+
+**Reading** takes `multipart/form-data` with `file`, `accountId` and,
+optionally, `layout` (an `ImportLayout` as JSON). It brings repeating bills up to
+date first, as a GET of bills would. The file may be UTF-8 or Windows-1252, with
+commas, semicolons or tabs, and lines above the table. Dates may be numeric in
+any order, year first, or with month names; money may carry `$`, thousands
+separators, parentheses or a trailing minus. The columns are recognised from
+their values and headers. A layout the account has saved is reused when the
+header matches, and otherwise the answer has `needsConfirming: true` with
+`columns` and a five-row `sample` to confirm. Inside the import money out is
+positive and money in negative, as an expense total is.
+
+**Sorting.** Each row is checked in this order, and the first rule that fits
+decides:
+
+1. Already imported — the same date, amount, description and occurrence is
+   stored for this account. It is counted, not listed.
+2. Money in — left out on chequing; on a card, a payment onto the card is left
+   out, and anything else is a refund, which may still join a refund you have
+   recorded (rule 4).
+3. Pays an unpaid bill of the same amount due within 7 days either way.
+4. Matches an expense of the same total dated from 4 days before to 1 day after
+   that no bank row has added or joined, and whose bill, if a bill made it, no
+   bank row has paid.
+5. Chequing money out whose words make it a transfer, a card payment or a cash
+   withdrawal is left out. "BILL PAYMENT" stays spending.
+6. Otherwise new, with a store name cleaned from the description and a category
+   learned from the newest import of that store, or from your newest expense of
+   that store, or Other.
+
+**Importing** posts the account, the confirmed layout and every row with its
+decision: `Add`, `Join`, `PayBill` or `Skip`. It runs in one transaction under
+the per-user lock catch-up takes, so two imports of one file at once save it
+once. The second answers 200 with everything already imported. Each row is
+stored with a SHA-256 fingerprint, unique per account, so no row is imported
+twice, a skipped one included. Joining from a card turns a paid expense pending,
+or charges the bill that made it to a card. A bill paid from a card is charged
+to it, unless it is a credit card payment. Paying a bill goes through the bill's
+own rules, so its spending is recorded once, dated the bank row's date, and none
+for a credit card payment. An expense or bill that changed since the read, that
+is not yours, or whose amount differs from the row's, is 409 and nothing is saved.
+The answer is `{ "added": 3, "joined": 2, "billsPaid": 1, "skipped": 2, "alreadyImported": 0 }`.
+
+| Message | When |
+|---|---|
+| That file is too large. Export a shorter date range. | Over 1 MB or over 5,000 rows (400) |
+| Couldn't find dates and amounts in this file. Is it your bank's CSV export? | Empty, not text, no date and amount columns, an unreadable `layout`, or a request that isn't a form (400) |
+| Something changed while you were checking. Read the file again. | A stale or claimed match (409) |
+| You already have an account with that name. | Adding or renaming an account (409) |
+| Give the account a name of 1 to 60 characters. | Adding or renaming an account (400) |
+| Choose Chequing or Credit card. | Adding or renaming an account (400) |
+| Some rows can't be imported as sent. Read the file again. | A row, or a layout too big to save, that the preview would never send (400) |
+
+Logs hold counts and milliseconds only, never a description, store name, payee,
+amount or file name.
+
 #### Migrations
 
 Three migrations add the ledger and its receipts:
@@ -1074,12 +1157,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-907 tests across two projects, split by what they need to run:
+1196 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 567 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 340 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 788 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 408 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1106,7 +1189,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-340 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+408 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their

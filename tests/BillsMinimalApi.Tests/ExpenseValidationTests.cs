@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using BillsMinimalApi.Dtos;
+using Microsoft.AspNetCore.Http;
 
 namespace BillsMinimalApi.Tests;
 
@@ -29,11 +30,20 @@ public class ExpenseValidationTests : ApiTestBase
     public Task A_missing_date_is_refused() =>
         AssertRejectedAsync(new { merchant = "Corner Grocery", total = 5m }, "Date");
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-5)]
-    public Task A_total_that_is_not_positive_is_refused(decimal total) =>
-        AssertRejectedAsync(new { merchant = "Corner Grocery", date = "2026-11-03", total }, "Total");
+    [Fact]
+    public async Task A_zero_total_is_refused_with_its_sentence()
+    {
+        var response = await Client.PostAsJsonAsync(
+            Routes.Expenses, new { merchant = "Corner Grocery", date = "2026-11-03", total = 0m });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        var problem = await response.Content.ReadFromJsonAsync<HttpValidationProblemDetails>();
+        var messages = problem!.Errors.Single(e => e.Key.Equals("Total", StringComparison.OrdinalIgnoreCase)).Value;
+
+        Assert.Equal(new[] { "The total can't be zero." }, messages);
+        Assert.Empty(await Fixture.ReadExpensesAsync());
+    }
 
     [Fact]
     public Task An_undefined_category_is_refused() =>

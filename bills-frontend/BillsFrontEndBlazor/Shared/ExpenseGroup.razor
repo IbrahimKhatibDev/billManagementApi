@@ -13,7 +13,7 @@
     <header>
         <h2 class="title">@Title</h2>
         <span class="count">@Expenses.Count @(Expenses.Count == 1 ? "purchase" : "purchases")</span>
-        <span class="sum">@Total.ToString("C")</span>
+        <span class="sum">@Money.Format(Total)</span>
     </header>
 
     <ul class="rows">
@@ -48,12 +48,17 @@
                     @expense.Merchant
                 </button>
 
-                <span class="total">@expense.Total.ToString("C")</span>
+                <span class="total">@Money.Format(expense.Total)</span>
 
                 <span class="meta">
                     <span>@DateText(expense)</span>
                     <span aria-hidden="true">·</span>
                     <span>@expense.Category.DisplayName()</span>
+
+                    @if (expense.Total < 0)
+                    {
+                        <span class="tag">refund</span>
+                    }
 
                     @if (expense.IsFromBill)
                     {

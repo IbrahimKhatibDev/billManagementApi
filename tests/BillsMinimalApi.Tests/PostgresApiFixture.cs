@@ -216,12 +216,12 @@ public sealed class PostgresApiFixture : IAsyncLifetime
 
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        // All five named rather than left to CASCADE: Expenses points at Bills
+        // All seven named rather than left to CASCADE: Expenses points at Bills
         // and ReceiptPhotos at Expenses, so CASCADE would empty them anyway, but
         // a reset that only works because of a foreign key is one refactor away
         // from leaving rows behind.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"Bills\", \"BillSeries\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\" RESTART IDENTITY CASCADE");
+            "TRUNCATE \"BankRows\", \"BankAccounts\", \"Bills\", \"BillSeries\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\" RESTART IDENTITY CASCADE");
     }
 
     /// <summary>
@@ -504,6 +504,53 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         var url = string.IsNullOrEmpty(query) ? Routes.ExpenseSummary : $"{Routes.ExpenseSummary}?{query}";
         return (await (client ?? Client).GetFromJsonAsync<ExpenseSummary>(url))!;
     }
+
+    /// <summary>Arranges one bank account through the API.</summary>
+    public async Task<BankAccountDto> CreateAccountAsync(
+        string name = "TD Visa",
+        AccountKind kind = AccountKind.CreditCard,
+        HttpClient? client = null)
+    {
+        var response = await (client ?? Client).PostAsJsonAsync(
+            Routes.BankAccounts, new BankAccountDto { Name = name, Kind = kind });
+
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<BankAccountDto>())!;
+    }
+
+    /// <summary>An account as stored, past the ownership filter (there is no
+    /// request here).</summary>
+    public async Task<BankAccount?> ReadAccountAsync(long id)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.BankAccounts
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .SingleOrDefaultAsync(a => a.Id == id);
+    }
+
+    /// <summary>Every stored bank row, in the order they were saved.</summary>
+    public async Task<List<BankRow>> ReadBankRowsAsync()
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.BankRows
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .OrderBy(r => r.Id)
+            .ToListAsync();
+    }
+
+    /// <summary>Stores bank rows straight through the DbContext. Each keeps
+    /// the OwnerId it was built with.</summary>
+    public async Task SaveBankRowsAsync(params BankRow[] rows)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.BankRows.AddRange(rows);
+        await db.SaveChangesAsync();
+    }
 }
 
 public static class Routes
@@ -527,6 +574,12 @@ public static class Routes
     public static string ExpensePhotos(long expenseId) => $"{Expenses}/{expenseId}/photos";
 
     public const string ReceiptRead = "/restapi/receipts/read";
+
+    public const string BankAccounts = "/restapi/bank-accounts";
+
+    public const string Imports = "/restapi/imports";
+
+    public const string ImportRead = Imports + "/read";
 }
 
 /// <summary>

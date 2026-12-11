@@ -25,6 +25,10 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
     public DbSet<ReceiptPhoto> ReceiptPhotos => Set<ReceiptPhoto>();
 
+    public DbSet<BankAccount> BankAccounts => Set<BankAccount>();
+
+    public DbSet<BankRow> BankRows => Set<BankRow>();
+
     // Last line of defence for the Npgsql "timestamp with time zone" rule — see
     // UtcDateTime for what the rule is and why Unspecified is re-stamped rather
     // than converted. The mappers normalise on the way in, so by the time an
@@ -287,6 +291,110 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
         // The same fail-closed ownership rule as Bills — see the comment there.
         photo.HasQueryFilter(p => p.OwnerId == _currentUser.Id);
+
+        var account = modelBuilder.Entity<BankAccount>();
+
+        account.Property(a => a.OwnerId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        // The constraint and the cascade, with no navigation — as for Bill.
+        account.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(a => a.OwnerId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Unique per owner ignoring case: an index on lower("Name") that EF
+        // cannot express, so the AddBankImport migration makes it in SQL.
+        account.Property(a => a.Name)
+            .IsRequired()
+            .HasMaxLength(ImportLimits.MaxNameLength);
+
+        // The name, not the number, as for categories.
+        account.Property(a => a.Kind)
+            .HasConversion<string>()
+            .HasMaxLength(16);
+
+        account.Property(a => a.Layout)
+            .HasColumnType("jsonb");
+
+        account.Property(a => a.Version)
+            .IsConcurrencyToken();
+
+        account.Property(a => a.CreateTime)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        account.Property(a => a.UpdateTime).HasConversion(NullableUtcConverter);
+
+        // The same fail-closed ownership rule as Bills — see the comment there.
+        account.HasQueryFilter(a => a.OwnerId == _currentUser.Id);
+
+        var bankRow = modelBuilder.Entity<BankRow>();
+
+        bankRow.Property(r => r.OwnerId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        bankRow.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(r => r.OwnerId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Deleting an account deletes its rows, at the database.
+        bankRow.HasOne<BankAccount>()
+            .WithMany()
+            .HasForeignKey(r => r.AccountId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Deleting an expense or a bill leaves the row, so it stays imported.
+        bankRow.HasOne(r => r.Expense)
+            .WithMany()
+            .HasForeignKey(r => r.ExpenseId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        bankRow.HasOne<Bill>()
+            .WithMany()
+            .HasForeignKey(r => r.BillId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        bankRow.Property(r => r.Amount)
+            .HasColumnType("numeric(12,2)");
+
+        bankRow.Property(r => r.Description)
+            .IsRequired()
+            .HasMaxLength(ImportLimits.MaxDescriptionLength);
+
+        bankRow.Property(r => r.Key)
+            .IsRequired()
+            .HasMaxLength(60);
+
+        bankRow.Property(r => r.Fingerprint)
+            .IsRequired()
+            .HasMaxLength(64)
+            .IsFixedLength();
+
+        bankRow.Property(r => r.Outcome)
+            .HasConversion<string>()
+            .HasMaxLength(16);
+
+        bankRow.Property(r => r.Date).HasConversion(UtcConverter);
+
+        bankRow.Property(r => r.CreateTime)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        // A row is imported once per account. The name is what the import
+        // matches to answer a clash with its own 409.
+        bankRow.HasIndex(r => new { r.AccountId, r.Fingerprint })
+            .IsUnique()
+            .HasDatabaseName("IX_BankRows_AccountId_Fingerprint");
+
+        // Learning looks rows up by key across all of the owner's accounts.
+        bankRow.HasIndex(r => new { r.OwnerId, r.Key });
+
+        // The same fail-closed ownership rule as Bills — see the comment there.
+        bankRow.HasQueryFilter(r => r.OwnerId == _currentUser.Id);
     }
 
     // Every endpoint calls SaveChangesAsync, so overriding only the synchronous

@@ -622,8 +622,9 @@ namespace BillsFrontEndBlazor.Services
         /// The sentence in a refusal whose body is a JSON string — what
         /// <c>Results.BadRequest("…")</c> sends. A validation problem or an empty
         /// body has no sentence to show, and gives null.
+        /// Internal so ImportService reads the import routes' refusals the same way.
         /// </summary>
-        private static async Task<string?> ReadMessageAsync(HttpResponseMessage response, CancellationToken ct)
+        internal static async Task<string?> ReadMessageAsync(HttpResponseMessage response, CancellationToken ct)
         {
             var body = await response.Content.ReadAsStringAsync(ct);
 

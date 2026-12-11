@@ -38,7 +38,8 @@ public static class BillSpending
 
     /// <param name="date">
     /// The day it counts as spent: today for a bill being paid now, the due date
-    /// for a bill that paid itself or that the seeder creates already paid.
+    /// for a bill that paid itself or that the seeder creates already paid, the
+    /// bank row's date for a bill an import paid.
     /// </param>
     public static Expense NewExpense(Bill bill, DateTime date)
     {
@@ -72,14 +73,16 @@ public static class BillSpending
     }
 
     /// <summary>
-    /// Brings the bill's expense in line with the bill. Stages the change on the
+    /// Brings the bill's expense in line with the bill. <paramref name="paidOn"/>
+    /// is the new expense's date, when there is one to make (see
+    /// <see cref="NewExpense"/>). Stages the change on the
     /// DbContext and saves nothing — the caller's SaveChanges writes the bill and
     /// its expense together, so a refused bill write changes no spending either.
     /// </summary>
     public static async Task ReconcileAsync(
         AppDbContext db,
         Bill bill,
-        DateTime today,
+        DateTime paidOn,
         CancellationToken cancellationToken = default)
     {
         // A bill that has never been saved cannot have an expense yet.
@@ -90,7 +93,7 @@ public static class BillSpending
         switch (Decide(bill, existing is not null))
         {
             case SpendingChange.Add:
-                db.Expenses.Add(NewExpense(bill, today));
+                db.Expenses.Add(NewExpense(bill, paidOn));
                 break;
 
             case SpendingChange.Update:

@@ -56,6 +56,13 @@ builder.Services.AddHttpClient<ExpenseService>(client =>
     client.BaseAddress = new Uri(apiBaseUrl);
 });
 
+// The import sheet's client. Same base address and the same reason for
+// AddHttpClient<T> rather than AddScoped — see the BillService registration.
+builder.Services.AddHttpClient<ImportService>(client =>
+{
+    client.BaseAddress = new Uri(apiBaseUrl);
+});
+
 // The one client that must not carry a bearer token, because it is how one is
 // obtained. Same base address, separate registration.
 builder.Services.AddHttpClient<ApiAuthClient>(client =>
