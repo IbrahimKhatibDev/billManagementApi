@@ -36,6 +36,19 @@ namespace BillsMinimalApi.Dtos
         /// </summary>
         public BillRepeat? Repeat { get; set; }
 
+        /// <summary>The user who paid this bill, or null while unpaid.
+        /// Server-owned: filled on reads and ignored on input.</summary>
+        public string? PaidByUserId { get; set; }
+
+        /// <summary>Display name of <see cref="PaidByUserId"/>, or null while
+        /// unpaid. Server-owned: filled on reads and ignored on input.</summary>
+        public string? PaidByName { get; set; }
+
+        /// <summary>Optional destination space on <c>PUT /restapi/BillDtos/{id}</c>
+        /// to move a non-repeating bill between spaces. Ignored on POST and null
+        /// on reads.</summary>
+        public long? TargetSpaceId { get; set; }
+
         public int Version { get; set; }
     }
 }

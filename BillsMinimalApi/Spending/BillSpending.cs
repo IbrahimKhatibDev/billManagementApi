@@ -78,6 +78,11 @@ public static class BillSpending
         expense.Total = bill.PaymentDue;
         expense.Category = bill.Category;
 
+        if (bill.SpaceId > 0)
+        {
+            expense.SpaceId = bill.SpaceId;
+        }
+
         if (!string.IsNullOrEmpty(bill.PaidByUserId))
         {
             expense.PaidByUserId = bill.PaidByUserId;

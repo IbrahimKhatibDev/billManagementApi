@@ -9,7 +9,10 @@ public static class ExpenseMapper
     /// <param name="photoIds">The expense's photo ids in receipt order, from
     /// <c>ReceiptPhotoQueryable</c>. Left out for an expense that was only just
     /// created, which cannot have any yet.</param>
-    public static ExpenseDto ToDto(Expense entity, IEnumerable<long>? photoIds = null) => new()
+    public static ExpenseDto ToDto(
+        Expense entity,
+        IEnumerable<long>? photoIds = null,
+        string? paidByName = null) => new()
     {
         Id = entity.Id,
         Merchant = entity.Merchant,
@@ -18,6 +21,8 @@ public static class ExpenseMapper
         Category = entity.Category,
         Paid = entity.Paid,
         BillId = entity.BillId,
+        PaidByUserId = entity.PaidByUserId,
+        PaidByName = string.IsNullOrEmpty(entity.PaidByUserId) ? null : paidByName,
         Version = entity.Version,
         Items = entity.Items
             .OrderBy(i => i.Position)
