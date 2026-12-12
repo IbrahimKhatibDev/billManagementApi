@@ -46,8 +46,12 @@ services:
       Jwt__SigningKey: "dev-only-signing-key-not-for-production-32b+"
       # Passed through from the shell that runs `docker compose up`, and empty
       # when that shell has none — in which case receipt reading answers
-      # "isn't set up on this server" and everything else works. Never written
-      # here: a key in this file is a key in source control.
+      # "isn't set up on this server" and everything else works. Gemini is the
+      # default provider (GEMINI_API_KEY); set Receipts__Provider=Claude with
+      # ANTHROPIC_API_KEY to switch to Claude. Never written here: a key in this
+      # file is a key in source control.
+      Receipts__Provider: ${Receipts__Provider:-Gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
       - "5131:8080"

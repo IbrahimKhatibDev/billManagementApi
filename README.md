@@ -158,10 +158,11 @@ because everything else follows the bill.
 
 **Scan receipt** takes a purchase from a photo instead of from typing. Choose up
 to four photos — the phone offers its camera or its library, and a long receipt
-can be taken top to bottom in several — and Claude reads the store, the date,
+can be taken top to bottom in several — and the vision model (two-tier Gemini by
+default, or Claude when configured) reads the store, the date,
 the total, a category and the line items. Nothing is saved at that point: the
 reading opens in the same form as **Add expense**, marked as read from a
-receipt, for you to check and correct. A date like 03/12/26, which could be read either way round, is taken as the one on or before today that is nearest to it. The photos are sent to Anthropic's API to be read; nothing else about you goes with them. A receipt that looks like one you already
+receipt, for you to check and correct. A date like 03/12/26, which could be read either way round, is taken as the one on or before today that is nearest to it. Uploaded images are normalized server-side (`SkiaSharp` EXIF orientation fix, scaled to at most 1,600px on the longest edge as JPEG) and sent to the configured provider's API (Google Gemini by default, or Anthropic if switched to Claude) to be read; nothing else about you goes with them. A receipt that looks like one you already
 have — the same total within three days — says so, and lets you save anyway.
 
 <img src="docs/screenshots/receipt-scan-phone.png" width="300" alt="The add-expense form on a phone, filled in from a photographed receipt, with the photo above the fields">
@@ -304,17 +305,22 @@ Sign in to either of them with **`demo@billsapp.dev` / `Demo12345`**, or registe
 your own account — a new one starts with no bills, which is correct but makes for
 a duller first look.
 
-Reading receipts needs an Anthropic API key, which the stack takes from your
-shell and from nowhere else:
+Reading receipts defaults to two-tier Google Gemini (`gemini-2.5-flash-lite`
+first, escalating to `gemini-2.5-flash` only on incomplete or failed reads) and
+needs a Gemini API key, which the stack takes from your shell and from nowhere
+else:
 
 ```bash
-read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY   # paste your key; it isn't shown, saved or kept in your shell history
+read -rs GEMINI_API_KEY && export GEMINI_API_KEY   # paste your key; it isn't shown, saved or kept in your shell history
 docker compose up --build
 ```
 
-The key lasts as long as that terminal session: open a new one and you paste it again.
-Without one everything else works, and **Scan receipt** opens an empty form with
-your photos and "Receipt reading isn't set up on this server."
+To use Claude instead, set `Receipts__Provider=Claude` alongside
+`ANTHROPIC_API_KEY` in your shell. Either key lasts as long as that terminal
+session: open a new one and you paste it again.
+Without the active provider's key everything else works, and **Scan receipt**
+opens an empty form with your photos and "Receipt reading isn't set up on this
+server."
 
 The bills endpoints answer **401** without a token, so
 <http://localhost:5131/restapi/BillDtos> is no longer something to open in a
@@ -381,7 +387,7 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-1,291 tests in two projects, split by what they need to run:
+1,313 tests in two projects, split by what they need to run:
 
 **466 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
@@ -402,11 +408,11 @@ and one user getting **404** rather than 403 on another user's or non-member
 space's bill or expense for GET, PUT and DELETE alike. 403 would confirm the row
 or space exists, which is a thing user B should not be able to learn.
 
-**825 unit tests** over the arithmetic underneath it: the report date presets,
+**847 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
-ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, the request sent to the model, reading bank CSV files — encodings, separators, dates, money, columns and
+ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, server-side `SkiaSharp` receipt image normalization, Gemini and Claude request/response handling, two-tier escalation heuristics and provider wiring, reading bank CSV files — encodings, separators, dates, money, columns and
 the sample exports of five banks — the rules that sort their rows (including
 cross-space labels), space contracts and display-name normalization, invite
 token hashing, invite-path log redaction, integer-cent split division, net
