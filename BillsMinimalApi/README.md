@@ -1,8 +1,9 @@
 # BillsMinimalApi — Backend REST API (Minimal API + .NET 10 + PostgreSQL)
 
 Full CRUD over bills and a spending ledger of purchases, with DTO mapping, EF Core on PostgreSQL, optimistic
-concurrency, DataAnnotations validation, JWT bearer authentication with per-user
-data isolation, Swagger/OpenAPI docs, and Bogus-based seeding.
+concurrency, DataAnnotations validation, JWT bearer authentication with Personal
+and shared spaces (and per-user isolation for bank accounts and CSV imports),
+Swagger/OpenAPI docs, and Bogus-based seeding.
 
 The backend is lightweight and framework-agnostic. The Blazor Server UI is the
 frontend it ships with, but nothing here is written for it: every endpoint is
@@ -22,12 +23,14 @@ plain HTTP and JSON, reachable from Swagger, `curl`, or a client of your own.
 ```
 BillsMinimalApi/
 ├── Auth/
+│   ├── ICurrentSpace.cs          the active space, resolved from X-Space-Id
 │   ├── ICurrentUser.cs           "who is asking", from the JWT's sub claim
 │   ├── JwtOptions.cs             the Jwt config section, with a key-length rule
-│   └── JwtTokenService.cs        issues the bearer tokens
+│   ├── JwtTokenService.cs        issues the bearer tokens
+│   └── SpaceResolutionMiddleware.cs  resolves X-Space-Id on space-scoped routes
 ├── Data/
 │   ├── AppDbContext.cs           EF model, UTC converters, audit stamping,
-│   │                             the ownership query filter, Identity tables
+│   │                             space and owner query filters, Identity tables
 │   ├── AppDbContextFactory.cs    design-time factory for `dotnet ef`
 │   ├── UtcDateTime.cs            the one definition of "what UTC means" here
 │   ├── DbSeeder.cs               the demo account, its 25 Bogus bills and purchases
@@ -39,12 +42,16 @@ BillsMinimalApi/
 │   ├── ExpenseDateDto.cs         the date-only change an expense a bill recorded allows
 │   └── ExpenseDto.cs             the expense and its items
 ├── Endpoints/
-│   ├── AuthEndpoints.cs          /auth/register, /auth/login, /auth/me
+│   ├── AuthEndpoints.cs          /auth/register, /auth/login, GET/PUT /auth/me
 │   ├── BankAccountEndpoints.cs   the bank accounts route group
 │   ├── BillEndPoints.cs          the bills route group
 │   ├── ExpenseEndpoints.cs       the expenses route group
 │   ├── HealthEndpoints.cs        /health/live, /health/ready
-│   └── ImportEndpoints.cs        reading a bank file, and importing it
+│   ├── ImportEndpoints.cs        reading a bank file, and importing it
+│   ├── InviteEndpoints.cs        space invites, preview, and atomic join
+│   ├── ReceiptEndpoints.cs       receipt reading endpoint
+│   ├── ReceiptPhotoEndpoints.cs  receipt photo upload, fetch, and delete
+│   └── SpaceEndpoints.cs         list, create, rename, and leave spaces
 ├── Importing/
 │   ├── CsvTable.cs               bytes to a table: encoding, separator, quotes, lines above
 │   ├── ImportValues.cs           money and dates the way Canadian banks write them
@@ -56,24 +63,33 @@ BillsMinimalApi/
 │   └── BankImporter.cs           the import transaction
 ├── Logging/
 │   ├── CorrelationId.cs          the per-request id, and the header allowlist
-│   └── LoggingSetup.cs           Serilog sinks, levels, request logging
+│   └── LoggingSetup.cs           Serilog sinks, levels, request logging, token redaction
 ├── Mappers/                      DTO ⇄ entity, for bills and expenses
 ├── Migrations/                   EF Core migrations (PostgreSQL dialect)
 ├── Models/
-│   ├── AppUser.cs                the Identity user
+│   ├── AppUser.cs                the Identity user (with DisplayName)
 │   ├── BankAccount.cs            an account a bank file comes from
 │   ├── BankRow.cs                one imported row, and what became of it
 │   ├── bill.cs                   the entity
+│   ├── BillSeries.cs             a repeating bill's schedule and anchor
 │   ├── Expense.cs                a purchase
-│   └── ExpenseItem.cs            one line of a purchase
+│   ├── ExpenseItem.cs            one line of a purchase
+│   ├── ISpaceRecord.cs           contract for space-scoped entities
+│   ├── ReceiptPhoto.cs           stored receipt image bytes
+│   ├── Space.cs                  Personal or named shared space
+│   ├── SpaceInvite.cs            hashed single-use 7-day invite token
+│   └── SpaceMember.cs            user membership in a space
 ├── Queries/
 │   ├── BillQueryable.cs          composable IQueryable filters, search, sort
 │   ├── BillSummaryBuilder.cs     the report aggregates, computed in Postgres
 │   ├── ExpenseQueryable.cs       the month window, search, category, pending
-│   └── ExpenseSummaryBuilder.cs  the Spending page's figures
+│   ├── ExpenseSummaryBuilder.cs  the Spending page's figures
+│   └── PayerNameQueryable.cs     lookup for payer display names
 ├── RateLimiting/
 │   ├── RateLimitOptions.cs       the RateLimiting config section
-│   └── RateLimitSetup.cs         the three limiters and the 429 response
+│   └── RateLimitSetup.cs         the limits and the 429 response
+├── Spaces/
+│   └── InviteTokens.cs           CSPRNG token generation + SHA-256 hashing
 ├── Spending/BillSpending.cs      the rule that turns a paid bill into an expense
 ├── BillsMinimalApi.http          ready-made requests for VS Code / Rider
 └── Program.cs                    DI, migrate-on-startup, middleware
@@ -201,10 +217,17 @@ belong to accounts, and an account only ever sees its own.
 ### Getting a token
 
 ```
-POST /auth/register   {"email": "...", "password": "..."}   → 200 + token, or 400
-POST /auth/login      {"email": "...", "password": "..."}   → 200 + token, or 401
-GET  /auth/me                                               → 200 {id, email}, or 401
+POST /auth/register   {"email": "...", "password": "...", "displayName": "..."}   → 200 + token, or 400
+POST /auth/login      {"email": "...", "password": "..."}                         → 200 + token, or 401
+GET  /auth/me                                                                     → 200 {id, email, displayName}, or 401
+PUT  /auth/me         {"displayName": "..."}                                      → 200 {id, email, displayName}, or 400 / 401
 ```
+
+`displayName` on `/auth/register` is optional (1–60 characters when supplied;
+otherwise derived from the local part of the email, or `"User"`). Registration
+also creates the user's **Personal** space and membership in the same
+transaction. `PUT /auth/me` updates the caller's display name (required, 1–60
+characters).
 
 `/auth/register` returns a token rather than a bare 201 — the client's next move
 after registering is always to log in, and making it do that round trip twice
@@ -220,8 +243,8 @@ buys nothing. Both responses look like:
 
 Send it as `Authorization: Bearer <token>` on everything else. Tokens last 60
 minutes (`Jwt:LifetimeMinutes`) and carry the user id in `sub` — the id, not the
-email, because that is what `Bill.OwnerId` stores and it is the one thing about
-an account that never changes.
+email, because that is what `SpaceMember.UserId`, `BankAccount.OwnerId`, and
+payer stamps store, and it is the one thing about an account that never changes.
 
 ### Guessing at the sign-in endpoint
 
@@ -294,35 +317,45 @@ towards length, and length is what matters. A rejected registration returns
 Identity's own messages as a `ValidationProblemDetails`, because "passwords must
 have at least one digit" is more useful than "invalid".
 
-### Ownership is a property of the model
+### Scoping is a property of the model
 
-`Bill.OwnerId` is a required FK to the Identity user, and `AppDbContext` scopes
-every query against it in one line:
+`Bills`, `BillSeries`, `Expenses`, and `ReceiptPhotos` implement `ISpaceRecord`
+and carry a required `SpaceId` foreign key to `Spaces`. `AppDbContext` scopes
+every query against them in one line per entity:
 
 ```csharp
-bill.HasQueryFilter(b => b.OwnerId == _currentUser.Id);
+bill.HasQueryFilter(b => b.SpaceId == _currentSpace.Id);
 ```
 
-That is a global query filter, so EF appends it to *every* query touching
-`Bills` — the paged list, the `CountAsync` behind `totalCount`, the `GroupBy`
-in `BillSummaryBuilder`, and the `FindAsync` in the id routes alike. The
-practical consequence is the interesting one: **user B asking for user A's bill
-gets 404**, not 403, and not because any endpoint checks — the row simply is not
-in the set the query returned, so the existing `is null` branch answers. 403
-would confirm the bill exists, which is precisely what B should not be able to
-learn.
+`SpaceResolutionMiddleware` runs immediately after `UseAuthorization()` for
+space-scoped routes (`/restapi/BillDtos`, `/restapi/expenses`,
+`/restapi/receipts`, `/restapi/receipt-photos`) and resolves `_currentSpace` from
+the optional `X-Space-Id` header:
 
-The filter closes over the injected `ICurrentUser` rather than capturing its
-value, because EF re-reads it when compiling each query's parameters; capturing
-`_currentUser.Id` into a field would freeze the first request's user into the
-model for the lifetime of the process.
+- **Omitted or blank** — selects the caller's Personal space.
+- **Malformed** (non-integer or repeated header) — answers **400**.
+- **Non-existent space, or one the caller does not belong to** — answers
+  **404** before any endpoint runs, never 403.
 
-Writes are stamped, not trusted: `SaveChanges` fills `OwnerId` from the current
-user on insert alongside `CreateTime` and `Version`, and marks it unmodified on
-update, so ownership cannot be reassigned by sending a different value.
+Because EF appends the global query filter to *every* query touching those four
+tables — paged lists, `CountAsync`, `GroupBy` aggregates, and `FindAsync`/single
+lookups — asking for an id from another space answers **404** rather than 403,
+because 403 would confirm the row or space exists. When no space is resolved,
+`_currentSpace.Id` is `0`, so the filter fails closed and matches nothing.
 
-The index is `(OwnerId, Paid, DueDate)` — `OwnerId` leads because after the query
-filter *every* query carries an equality predicate on it.
+`SaveChanges` stamps `SpaceId` from `_currentSpace.Id` on insert alongside
+`CreateTime` and `Version`. Unlike `IOwnedRecord.OwnerId`, `SpaceId` is *not*
+marked immutable on update so `PUT` endpoints can explicitly move non-repeating
+bills and standalone expenses between spaces the caller belongs to.
+
+`BankAccounts` and `BankRows` remain per-user (`IOwnedRecord`), filtered by
+`OwnerId == _currentUser.Id` with `OwnerId` stamped on insert and marked
+immutable on update.
+
+The leading index column on space-scoped tables is `SpaceId` — `(SpaceId, Paid,
+DueDate)` on `Bills`, `(SpaceId, Stopped)` on `BillSeries`, `(SpaceId, Date)` on
+`Expenses` — because after the query filter *every* query carries an equality
+predicate on it.
 
 ### Configuring the signing key
 
@@ -363,26 +396,38 @@ Bills live under one base route:
 | `POST` | `/auth/register` | 200 + token | 400, **429** |
 | `POST` | `/auth/login` | 200 + token | 401, **429** |
 | `GET` | `/auth/me` | 200 | 401 |
-| `GET` | `/restapi/BillDtos` | 200 + one page | — |
-| `GET` | `/restapi/BillDtos/summary` | 200 + aggregates | — |
-| `GET` | `/restapi/BillDtos/{id}` | 200 | 404 |
-| `POST` | `/restapi/BillDtos` | 201 + `Location` | 400 |
-| `PUT` | `/restapi/BillDtos/{id}` | 200 | 400, 404, **409** |
-| `DELETE` | `/restapi/BillDtos/{id}` | 204 | 404 |
+| `PUT` | `/auth/me` | 200 | 400, 401 |
+| `GET` | `/restapi/spaces` | 200 + spaces | — |
+| `POST` | `/restapi/spaces` | 201 + `Location` | 400 |
+| `PUT` | `/restapi/spaces/{id}` | 200 | 400, 404, **409** |
+| `POST` | `/restapi/spaces/{id}/leave` | 204 | 400, 404, **409** |
+| `GET` | `/restapi/spaces/{id}/invites` | 200 + active invites | 400, 404 |
+| `POST` | `/restapi/spaces/{id}/invites` | 201 + invite token | 400, 404 |
+| `DELETE` | `/restapi/spaces/{id}/invites/{inviteId}` | 204 | 400, 404 |
+| `GET` | `/restapi/invites/{token}` | 200 + preview | 404, **429** |
+| `POST` | `/restapi/invites/{token}/join` | 200 + join result | 404, **429** |
+| `GET` | `/restapi/BillDtos` | 200 + one page | 400, 404 |
+| `GET` | `/restapi/BillDtos/summary` | 200 + aggregates | 400, 404 |
+| `GET` | `/restapi/BillDtos/{id}` | 200 | 400, 404 |
+| `POST` | `/restapi/BillDtos` | 201 + `Location` | 400, 404 |
+| `PUT` | `/restapi/BillDtos/{id}` | 200 | 400, **403**, 404, **409** |
+| `DELETE` | `/restapi/BillDtos/{id}` | 204 | 400, 404 |
 | `PUT` | `/restapi/BillDtos/{id}/repeat` | 200 | 400, 404, **409** |
-| `DELETE` | `/restapi/BillDtos/{id}/repeat` | 204 | 404 |
-| `POST` | `/restapi/receipts/read` | 200 + a reading | 400, **429** |
+| `DELETE` | `/restapi/BillDtos/{id}/repeat` | 204 | 400, 404 |
+| `POST` | `/restapi/receipts/read` | 200 + a reading | 400, 404, **429** |
 | `POST` | `/restapi/expenses/{id}/photos` | 201 + photo ids | 400, 404, **409** |
-| `GET` | `/restapi/receipt-photos/{id}` | 200 + the image | 404 |
-| `DELETE` | `/restapi/receipt-photos/{id}` | 204 | 404 |
+| `GET` | `/restapi/receipt-photos/{id}` | 200 + the image | 400, 404 |
+| `DELETE` | `/restapi/receipt-photos/{id}` | 204 | 400, 404 |
 | `GET` | `/health/live` | 200 | — |
 | `GET` | `/health/ready` | 200 | 503, **429** |
 
 Every `/restapi` row also answers **401** without a bearer token — only
-`/auth/register`, `/auth/login` and the two `/health` routes are anonymous — and
-every `{id}` route answers **404** for a bill belonging to somebody else,
-rather than 403. See
-[Ownership is a property of the model](#ownership-is-a-property-of-the-model).
+`/auth/register`, `/auth/login` and the two `/health` routes are anonymous.
+Requests under `/restapi/BillDtos`, `/restapi/expenses`, `/restapi/receipts`,
+and `/restapi/receipt-photos` accept an optional `X-Space-Id` header (defaulting
+to Personal), answer **400** if the header is malformed, and answer **404** for
+a space you do not belong to or an item in another space, rather than 403. See
+[Scoping is a property of the model](#scoping-is-a-property-of-the-model).
 
 Every row except `/health/live` can also answer **429**; the two `/auth` rows
 have a far tighter budget than the rest, and `/health/ready` has a generous one
@@ -466,6 +511,13 @@ are shipped somewhere that charges by volume. `LoggingSetup.GetLevel` drops
 invisible otherwise — and promotes anything that threw, or answered 5xx, to
 `Error`.
 
+**Invite tokens are redacted from logs.** `LoggingSetup.SanitizeRequestPath` and
+`SanitizeRequestPathEnricher` rewrite `/restapi/invites/<token>` (and
+`.../join`) to `/restapi/invites/{token}` in both Serilog's request log and
+`FromLogContext` application events, so raw single-use invite tokens never land
+on stdout or in JSON logs. Space and invite lifecycle logs record numeric IDs
+and counts only — never space names, display names, or emails.
+
 #### Correlation IDs
 
 Every response carries an `X-Correlation-ID` header, and every log line the
@@ -518,7 +570,7 @@ the same problem:
 
 | Limit | Applies to | Budget | Shape |
 |---|---|---|---|
-| `RateLimiting:Auth` | `/auth/login`, `/auth/register` | 10 / minute | sliding window, 6 segments |
+| `RateLimiting:Auth` | `/auth/login`, `/auth/register`, `GET /restapi/invites/{token}`, `POST /restapi/invites/{token}/join` | 10 / minute | sliding window, 6 segments |
 | `RateLimiting:Ready` | `/health/ready` | 60 / minute | fixed window |
 | `RateLimiting:Global` | everything else | 300 / minute | fixed window |
 | `RateLimiting:ReceiptReads` | `POST /restapi/receipts/read` | 30 / hour **per user** | fixed window |
@@ -730,7 +782,9 @@ you can omit them:
 Requests are validated (`AddValidation()` in `Program.cs` makes the
 `[Required]`/`[Range]` attributes on `BillDto` real): an empty `payeeName` or a
 `paymentDue` of zero or less returns **400** with a `ValidationProblemDetails`
-body and persists nothing.
+body and persists nothing. In a shared space, `isCardPayment: true` is refused
+with **400** (`SpaceMessages.NoCardPaymentInShared`), and `paid` stamps
+`paidByUserId` / `paidByName` from the authenticated user.
 
 ### PUT — update a bill, with optimistic concurrency
 
@@ -772,6 +826,15 @@ So: send back the `version` you read. If someone else has written since, the
 `UPDATE` matches no rows and you get **409 Conflict** — reload and retry. Send a
 current `version` and you get 200 with `version` incremented.
 
+**Moving a bill between spaces.** `PUT` also accepts an optional `targetSpaceId`.
+When it differs from the active `X-Space-Id`:
+
+- The bill must not belong to a repeating series (`400` `SpaceMessages.CannotMoveRepeating`).
+- The caller must belong to the target space (`404` otherwise).
+- A credit card payment bill (`isCardPayment`) cannot move into a shared space (`400` `SpaceMessages.NoCardPaymentInShared`).
+- A bill that was already paid in a shared space can only be moved out by the user who paid it (`403` `SpaceMessages.OnlyPayerCanMoveOut`).
+- If the bill has a bill-recorded expense, `BillSpending.ReconcileAsync` keeps its `SpaceId` and payer aligned in the same `SaveChanges`.
+
 ### DELETE — remove a bill
 
 ```csharp
@@ -790,8 +853,10 @@ group.MapDelete("/{id:long}", async (long id, AppDbContext db) =>
 ### Expenses
 
 The spending ledger lives under a second route, with the same conventions as the
-bills: a bearer token is required, every query is scoped to the signed-in user by
-the same global query filter, and somebody else's expense is **404**, never 403.
+bills: a bearer token is required, every query is scoped to the active space
+(`X-Space-Id`) by the same global query filter, and an expense in a space you
+do not belong to is **404**, never 403. Reads return `paidByUserId` and
+`paidByName` alongside `photoIds` (server-owned and ignored on input).
 
 ```
 /restapi/expenses
@@ -803,7 +868,7 @@ the same global query filter, and somebody else's expense is **404**, never 403.
 | `GET` | `/restapi/expenses/summary` | The month's total and purchase count, its per-category totals, and what is pending across every month |
 | `GET` | `/restapi/expenses/{id}` | One expense with its items |
 | `POST` | `/restapi/expenses` | Create an expense; answers 201 with a `Location` |
-| `PUT` | `/restapi/expenses/{id}` | Replace the editable fields and the whole item list; 409 on a stale `version` |
+| `PUT` | `/restapi/expenses/{id}` | Replace the editable fields and the whole item list (and optionally move a standalone expense via `targetSpaceId`); 403 if moving someone else's paid item out of a shared space, 404 for unknown target space, 409 on a stale `version` or bill-recorded expense |
 | `PUT` | `/restapi/expenses/{id}/date` | Change only the date: `{ "date": "2026-10-15", "version": 3 }`; 409 on a stale `version`. The one write an expense recorded by a bill allows |
 | `DELETE` | `/restapi/expenses/{id}` | Delete an expense and its items; 204 |
 | `POST` | `/restapi/expenses/paid` | Mark a set of expenses paid in one call: `{ "ids": [1, 2, 3] }` answers `{ "marked": 2, "skipped": 1 }` |
@@ -836,6 +901,13 @@ than a `PUT` per row because a `PUT` has to carry every item.
 **Refunds.** A total may be negative — money back — but never zero: the API
 answers 400 with "The total can't be zero." A refund counts against the month's
 spending and its category, and lowers the pending figure when it is pending.
+
+**Moving a standalone expense.** Passing `targetSpaceId` on `PUT /restapi/expenses/{id}`
+moves a standalone expense (`billId == null`) and atomically updates `SpaceId` on
+all of its `ReceiptPhotos` in one transaction without loading image bytes. A
+bill-recorded expense returns **409** (move the bill instead), a target space
+the caller does not belong to returns **404**, and moving someone else's paid
+expense out of a shared space returns **403** (`SpaceMessages.OnlyPayerCanMoveOut`).
 
 **Validation** is the same 400 problem document as for bills: `merchant` is
 required and at most 255 characters, `date` is required, `total` must not be
@@ -992,13 +1064,13 @@ not an error: it answers **204** and does nothing.
 `GET` under `/restapi/BillDtos` and `/restapi/expenses`, so the Bills page, the
 dashboard, Spending and Reports all see repeating bills up to date. Most reads
 find nothing to do, and one query is all they cost. When there is work, it runs in
-one transaction, behind `pg_advisory_xact_lock` keyed on the user, so the
-dashboard's several simultaneous reads make each bill once: the first does the
-work and the rest wait, then find nothing left. For each series whose last date
-has come, or that pays itself and whose `autoPaidThrough` is before today, it
-makes a bill for every date up to today and for the first date after
-it, copying the latest bill's payee, amount, category and card flags — so a rent
-increase is one edit to the latest bill. A bill you moved onto a date already
+one transaction, behind `pg_advisory_xact_lock` keyed on the space
+(`space:{spaceId}`), so a space's simultaneous dashboard reads make each bill
+once: the first does the work and the rest wait, then find nothing left. For each
+series whose last date has come, or that pays itself and whose `autoPaidThrough` is
+before today, it makes a bill for every date up to today and for the first date
+after it, copying the latest bill's payee, amount, category and card flags — so a
+rent increase is one edit to the latest bill. A bill you moved onto a date already
 stands for it, and a unique index on the series and the due date refuses two. A
 series left with no bill has nothing to copy and ends.
 
@@ -1051,6 +1123,11 @@ a time zone.
 
 #### Bank accounts and imports
 
+`BankAccounts` and `BankRows` remain per-user (`OwnerId`), not per-space, and
+newly imported (`Add`) expenses always land in the caller's Personal space.
+Reading and importing still recognise matching bills and caller-paid expenses
+across every shared space the caller belongs to.
+
 | Method | Route | What it does |
 |---|---|---|
 | `GET` | `/restapi/bank-accounts` | Your accounts by name: `id`, `name`, `kind` (0 chequing, 1 credit card), `hasLayout`, `version` |
@@ -1062,7 +1139,7 @@ a time zone.
 
 **Reading** takes `multipart/form-data` with `file`, `accountId` and,
 optionally, `layout` (an `ImportLayout` as JSON). It brings repeating bills up to
-date first, as a GET of bills would. The file may be UTF-8 or Windows-1252, with
+date across all spaces the caller belongs to first, as a GET of bills would. The file may be UTF-8 or Windows-1252, with
 commas, semicolons or tabs, and lines above the table. Dates may be numeric in
 any order, year first, or with month names; money may carry `$`, thousands
 separators, parentheses or a trailing minus. The columns are recognised from
@@ -1072,34 +1149,43 @@ header matches, and otherwise the answer has `needsConfirming: true` with
 positive and money in negative, as an expense total is.
 
 **Sorting.** Each row is checked in this order, and the first rule that fits
-decides:
+decides (queries across `Bills`, `Expenses` and `BankRows` explicitly bypass the
+single-space query filter and scope to the caller's spaces):
 
 1. Already imported — the same date, amount, description and occurrence is
    stored for this account. It is counted, not listed.
 2. Money in — left out on chequing; on a card, a payment onto the card is left
    out, and anything else is a refund, which may still join a refund you have
    recorded (rule 4).
-3. Pays an unpaid bill of the same amount due within 7 days either way.
-4. Matches an expense of the same total dated from 4 days before to 1 day after
-   that no bank row has added or joined, and whose bill, if a bill made it, no
-   bank row has paid.
+3. Pays an unpaid bill of the same amount due within 7 days either way across
+   any space the caller belongs to (matches in shared spaces carry `spaceName`
+   and include the space name in `reason`).
+4. Matches an unjoined expense paid by the caller across any member space, of
+   the same total dated from 4 days before to 1 day after, that no bank row has
+   added or joined, and whose bill, if a bill made it, no bank row has paid
+   (shared-space matches carry `spaceName` and include it in `reason`).
 5. Chequing money out whose words make it a transfer, a card payment or a cash
    withdrawal is left out. "BILL PAYMENT" stays spending.
 6. Otherwise new, with a store name cleaned from the description and a category
-   learned from the newest import of that store, or from your newest expense of
-   that store, or Other.
+   learned from the newest import of that store (while the expense still lives
+   in a space the caller belongs to), or from your newest Personal or
+   caller-paid shared expense of that store, or Other.
 
 **Importing** posts the account, the confirmed layout and every row with its
-decision: `Add`, `Join`, `PayBill` or `Skip`. It runs in one transaction under
-the per-user lock catch-up takes, so two imports of one file at once save it
-once. The second answers 200 with everything already imported. Each row is
-stored with a SHA-256 fingerprint, unique per account, so no row is imported
-twice, a skipped one included. Joining from a card turns a paid expense pending,
-or charges the bill that made it to a card. A bill paid from a card is charged
-to it, unless it is a credit card payment. Paying a bill goes through the bill's
-own rules, so its spending is recorded once, dated the bank row's date, and none
-for a credit card payment. An expense or bill that changed since the read, that
-is not yours, or whose amount differs from the row's, is 409 and nothing is saved.
+decision: `Add`, `Join`, `PayBill` or `Skip`. It runs in one transaction under a
+per-user advisory lock (`pg_advisory_xact_lock` on `ownerId`), so two imports of
+one file at once save it once. The second answers 200 with everything already
+imported. Each row is stored with a SHA-256 fingerprint, unique per account, so
+no row is imported twice, a skipped one included. `Add` creates the expense in
+the caller's Personal space. `Join` and `PayBill` verify membership in the
+matched item's space (and `PaidByUserId == ownerId` for `Join`), stamping the
+caller as payer when paying a bill. Joining from a card turns a paid expense
+pending, or charges the bill that made it to a card. A bill paid from a card is
+charged to it, unless it is a credit card payment. Paying a bill goes through
+the bill's own rules, so its spending is recorded once, dated the bank row's
+date, and none for a credit card payment. An expense or bill that changed since
+the read, that is not in one of your spaces, or whose amount differs from the
+row's, is 409 and nothing is saved.
 The answer is `{ "added": 3, "joined": 2, "billsPaid": 1, "skipped": 2, "alreadyImported": 0 }`.
 
 | Message | When |
@@ -1115,9 +1201,37 @@ The answer is `{ "added": 3, "joined": 2, "billsPaid": 1, "skipped": 2, "already
 Logs hold counts and milliseconds only, never a description, store name, payee,
 amount or file name.
 
+#### Spaces and invites
+
+| Method | Route | What it does |
+|---|---|---|
+| `GET` | `/restapi/spaces` | List the spaces you belong to (Personal first, then shared by name), with members and `version` |
+| `POST` | `/restapi/spaces` | Create a named shared space (`{"name": "..."}`, 1–60 chars); `201` with `SpaceDto` |
+| `PUT` | `/restapi/spaces/{id}` | Rename a shared space (`{"name": "...", "version": n}`); `400` on Personal or bad name, `404` for non-member, `409` on stale `version` |
+| `POST` | `/restapi/spaces/{id}/leave` | Leave a shared space (`204`, `400` on Personal, `404` for non-member); see last-member guard below |
+| `GET` | `/restapi/spaces/{id}/invites` | List active (unused, uncancelled, unexpired) invites for a shared space; never returns raw tokens |
+| `POST` | `/restapi/spaces/{id}/invites` | Create a single-use 7-day invite link (`201` with raw `token` once); capped at 20 active invites per space (`400`) |
+| `DELETE` | `/restapi/spaces/{id}/invites/{inviteId}` | Cancel an invite (`204`, idempotent) |
+| `GET` | `/restapi/invites/{token}` | Preview an invite (`spaceId`, `spaceName`, `memberCount`, `alreadyMember`); `404` if invalid, used, cancelled or expired |
+| `POST` | `/restapi/invites/{token}/join` | Accept an invite (`spaceId`, `spaceName`, `alreadyMember`); idempotent `200` if already a member, `404` if invalid/used/cancelled/expired |
+
+- **Last-member delete guard.** `POST /restapi/spaces/{id}/leave` acquires
+  `pg_advisory_xact_lock(hashtext('space:{id}'))` so two concurrent leaves cannot
+  both miss the guard. When the caller is the last member, it returns **409**
+  with `LeaveSpaceConflict` (`billCount`, `expenseCount`, `message`) unless
+  `{"confirmDelete": true}` is sent, which deletes the space and cascades to its
+  bills, series, expenses, photos and invites.
+- **Hashed single-use invite tokens.** `InviteTokens.Generate()` creates a
+  256-bit CSPRNG URL-safe token; only its SHA-256 hex digest (`TokenHash`) is
+  stored in `SpaceInvites`. `POST /restapi/invites/{token}/join` acquires the
+  same per-space advisory lock and consumes the invite atomically with a
+  conditional `ExecuteUpdateAsync` (`UsedAt == null && CancelledAt == null &&
+  ExpiresAt > now`). Invite preview and join are both covered by
+  `RateLimiting:Auth` (10 requests/minute per IP).
+
 #### Migrations
 
-Three migrations add the ledger and its receipts:
+Four migrations bring the ledger, receipts, and shared spaces to the schema:
 
 - **`AddBillCategory`** adds `Category` and `IsCardPayment` to `Bills`. Every
   bill that already exists becomes `Other`, and none is a card payment.
@@ -1129,6 +1243,10 @@ Three migrations add the ledger and its receipts:
   has an expense.
 - **`AddReceiptPhotos`** creates the `ReceiptPhotos` table and touches no
   existing row.
+- **`AddSpaces`** adds `DisplayName` to `AspNetUsers` (backfilled from the email
+  local part), creates `Spaces`, `SpaceMembers` and `SpaceInvites`, provisions a
+  Personal space for every existing user, and backfills `SpaceId` and
+  `PaidByUserId` onto existing bills, series, expenses and receipt photos.
 
 The demo seeder runs after the migrations, when there are no bills to backfill,
 so it applies the same rule to the paid bills it creates.
@@ -1157,12 +1275,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-1196 tests across two projects, split by what they need to run:
+1,260 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 788 | no | Arithmetic, parsing, spending rules and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 408 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 815 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 445 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1189,21 +1307,25 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-408 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+445 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their
-own, along with the bill-to-spending rules and the backfill, which is run against
-arranged data. The rest cover the auth
+own, along with the bill-to-spending rules, the backfill (run against arranged
+data), and shared spaces: `X-Space-Id` scoping and `404` for non-member spaces,
+display names on register and `PUT /auth/me`, creating/renaming/leaving spaces
+with the last-member delete guard, single-use 7-day invite links and atomic join,
+moving non-repeating bills and expenses (with photos) between spaces, and
+cross-space bank CSV import matching. The rest cover the auth
 rules: registration and login, 401 without a bearer token, and one user getting
-**404** rather than 403 on another user's bill — for GET, PUT and DELETE alike,
-since a 403 on any one of the three would confirm the row exists — plus the
-things that are invisible until they break: that the health probes answer
-without a token and never say why a check failed outside Development, that a
-hostile `X-Correlation-ID` never reaches the log, that a locked account is
-indistinguishable from a wrong password, that the demo account is the one account
-five wrong passwords cannot close, and that a 429 arrives as a problem document
-with a `Retry-After` header.
+**404** rather than 403 on another user's or non-member space's bill — for GET,
+PUT and DELETE alike, since a 403 on any one of the three would confirm the row
+or space exists — plus the things that are invisible until they break: that the
+health probes answer without a token and never say why a check failed outside
+Development, that a hostile `X-Correlation-ID` never reaches the log, that a
+locked account is indistinguishable from a wrong password, that the demo account
+is the one account five wrong passwords cannot close, and that a 429 arrives as
+a problem document with a `Retry-After` header.
 
 The fixture registers two accounts once per run and hands out an authenticated
 `HttpClient` for each: `Client`, which every pre-existing test already used and

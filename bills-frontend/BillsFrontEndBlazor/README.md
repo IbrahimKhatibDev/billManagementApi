@@ -3,8 +3,9 @@
 A bill tracking UI built with **Blazor Server** over an **ASP.NET Core Minimal
 API**. Four pages — an overview that opens on what you owe, a grouped bills list
 you edit in place, a spending ledger, and a reports page with CSV export —
-behind a collapsible sidebar, and behind a sign-in page: bills belong to the
-account that created them, so there is nothing to show until you are somebody.
+behind a collapsible sidebar with a space switcher, and behind a sign-in page:
+every user starts with a Personal space and can create or join named shared
+spaces.
 
 **Zero external dependencies at runtime.** Bootstrap 5.3 and the Phosphor icon
 font are vendored under `wwwroot/css/`, so the project carries no NuGet
@@ -19,13 +20,16 @@ component state instead of JavaScript. The charts are hand-rolled inline SVG, th
 counting animation is CSS and a `Timer`, and the CSV download is a plain
 `<a href>` rather than a JS-built blob.
 
-There is exactly one script of our own, `wwwroot/js/theme.js`, and it is there
-because it is the one thing Blazor cannot do. `_Host.cshtml` renders
-`ServerPrerendered`, where `IJSRuntime` is unusable until `OnAfterRenderAsync` —
-by which time the page has painted. Setting `data-mode` from a component would
-therefore flash the wrong theme on every load, so a blocking `<script>` in
-`<head>` reads the stored choice and applies it before first paint. Nothing else
-here needs interop.
+There are two small scripts of our own under `wwwroot/js/`:
+
+- `theme.js` — `_Host.cshtml` renders `ServerPrerendered`, where `IJSRuntime` is
+  unusable until `OnAfterRenderAsync`, by which time the page has painted.
+  Setting `data-mode` from a component would flash the wrong theme on every
+  load, so this blocking `<script>` in `<head>` reads the stored choice and
+  applies it before first paint.
+- `spaces.js` — reads and writes the selected space id in `localStorage`
+  (`billsManager.spaceId`, guarded for private/blocked storage) and copies
+  generated invite links via `navigator.clipboard.writeText`.
 
 ### Colour
 
@@ -106,8 +110,9 @@ Docker than on a developer machine.
 ## 🔐 Signing in
 
 **Demo account: `demo@billsapp.dev` / `Demo12345`.** The login page prints it,
-so nobody has to find this file first. Registering works too, and gets you an
-account with no bills — correct, and a duller first look.
+so nobody has to find this file first. Registering works too (with an optional
+**Display name**, up to 60 characters, defaulting from the email address) and
+gets you an empty Personal space — correct, and a duller first look.
 
 Three Razor Pages under `Pages/Account/`, not Blazor components:
 `Login`, `Register`, and `Logout`. They have to be pages, because signing in
@@ -184,13 +189,40 @@ a component there would be a client-side navigation that never touches the
 server's login path, so it says what happened and lets a reload do the work.
 
 The sidebar's account block is an `<AuthorizeView>` with no `<NotAuthorized>`
-half — nothing renders that menu unless you are signed in. Sign out is a
+half — nothing renders that menu unless you are signed in. Clicking your display
+name opens a modal to edit it (`PUT /auth/me`), refreshing `SpaceState.Me` and
+member lists. Sign out is a
 `<button>` calling `NavigateTo(..., forceLoad: true)` rather than an anchor:
 Blazor's router intercepts same-origin anchor clicks and looks for a matching
 *component* route, and `/Account/Logout` is a Razor Page, so a plain link would
 render "nothing at this address" without ever asking the server.
 
 ## 🚀 Features
+
+### 🏠 Shared spaces
+
+<img src="../../docs/screenshots/shared-spaces-phone.png" width="300" alt="The space switcher sheet on a phone: Personal, the Home shared space with 2 members, Manage space, and New space">
+
+- **Space switcher (`SpaceSwitcher`)** — lives in the mobile top bar and the
+  desktop sidebar (including the collapsed icon rail). Lists your **Personal**
+  space and any shared spaces with their member counts, lets you create a new
+  shared space, and remembers the active space in `localStorage` via
+  `wwwroot/js/spaces.js` (falling back to Personal if missing or no longer
+  accessible). Switching spaces updates `SpaceState`, reloads the active page,
+  and sends `X-Space-Id` on every space-scoped request.
+- **Manage space sheet (`ManageSpaceSheet`)** — opened from the switcher when a
+  shared space is active. Lets members rename the space, view the member list
+  (showing email in parentheses if two members share a display name), generate,
+  copy, or cancel single-use 7-day invite links, and leave the space (with a
+  confirmation step, and a last-member warning showing bill and expense counts
+  before permanently deleting the space).
+- **Invite join flow (`/join/{token}`)** — `[Authorize]` page (`Pages/Join.razor`)
+  that previews the invite (`GET /restapi/invites/{token}`), shows the space
+  name and member count (or an "already in this space" message), joins on
+  confirmation (`POST /restapi/invites/{token}/join`), reloads `SpaceState`,
+  switches the active space to the joined space, and navigates to `/`.
+- **Display names** — optional at `/Account/Register` and editable from the
+  sidebar account button (`MainLayout` / `NavMenu`).
 
 ### 🖥️ Overview (`/`)
 
@@ -296,7 +328,7 @@ row is excluded from the bulk call, so the two paths cannot race on the same row
   outlined pill as the other three, and drops to its own line at 390px, because
   a native select is as wide as its longest option
 - **A ↻ button on every row**, lit while the bill repeats. Its title says how:
-  "Repeats every 2 months — Rent". It opens the **sheet**, which has *Repeats*,
+  "Repeats every 2 months — Rent". It opens the **sheet** (`RepeatSheet`), which has *Repeats*,
   *Pays itself*, *Charged to a card* and a preview line — "Next bill: …", "Adds 3
   bills: …" — built from the same `RepeatSchedule` the API uses, so the two cannot
   disagree about a date. For a bill that already repeats the preview shows the
@@ -304,7 +336,11 @@ row is excluded from the bulk call, so the two paths cannot race on the same row
   sheet shows after Save. *Stop repeating* asks first and removes the unpaid bills
   due after today; paid and late ones stay. With Pays itself ticked, the preview
   adds "The one already due is marked paid." or "The 2 already due are marked
-  paid." when some of the new bills are due today or earlier
+  paid." when some of the new bills are due today or earlier. For a
+  non-repeating, non-card-payment bill when you belong to more than one space,
+  the sheet also shows a **Space** dropdown to move the bill to another space
+  (disabled if you pick a repeat schedule, or if the bill was paid by someone
+  else in a shared space)
 - **" · pays itself" on rows** that will be paid by themselves and are still ahead:
   "in 3 days · pays itself", and "pays itself" alone more than a week out. A bill
   due today reads just "due today": a series that pays itself is paid the moment
@@ -344,7 +380,10 @@ between Bills and Reports in the sidebar.
   showing the newest 200 of more
 - **Add and edit** — `ExpenseForm` opens as a modal that fills a phone screen.
   It takes a store, date, total, category, whether it is paid, and any number of
-  items; an item's amount can be negative for a discount line
+  items; an item's amount can be negative for a discount line. When you belong
+  to more than one space, editing or adding a standalone expense also shows a
+  **Space** dropdown to move it between spaces (disabled with "Only {payer} can
+  move this." when someone else paid it in a shared space)
 - **From a bill** — a bill marked paid shows up here, tagged "from bill". Tapping
   it opens a date-only form: the store, total and category are shown as text,
   because the bill owns them (the API would answer 409 to a full edit or a
@@ -353,10 +392,12 @@ between Bills and Reports in the sidebar.
   the date you chose stays
 
 Categories are picked with `CategoryPicker`, a native `<select>`, so a phone
-gets its own picker rather than a menu drawn in markup. The Bills page uses the
-same component on each row, with "Credit card payment" as a last choice: a bill
-marked that way wears a dashed outline on its picker, and paying it records no
-spending. Picking a category again unmarks it.
+gets its own picker rather than a menu drawn in markup. In your Personal space,
+the Bills page uses the same component on each row with "Credit card payment" as
+a last choice (and a checkbox in the New bill modal): a bill marked that way
+wears a dashed outline on its picker, and paying it records no spending. Picking
+a category again unmarks it. That choice is hidden in shared spaces because
+credit card accounts are personal.
 
 The page's own buttons, chips, checkboxes and pickers are all at least 44px
 tall.
@@ -393,15 +434,19 @@ photos; tapping one opens it full size in a new tab, and each has a delete
 button that asks first.
 
 The browser never holds the API token, so an `<img>` cannot point at the API.
-`GET /receipt-photo/{id}` is an endpoint of this app, behind its sign-in cookie:
-it fetches the photo from the API with the signed-in user's token and streams it
-back with the same content type and `Cache-Control: private, no-cache`, because a photo can be deleted and the browser should ask again rather than show it from its cache. It
+`GET /receipt-photo/{id}` (with `?spaceId={id}` when a space is active) is an
+endpoint of this app, behind its sign-in cookie:
+it fetches the photo from the API with the signed-in user's token and `X-Space-Id`
+header and streams it back with the same content type and
+`Cache-Control: private, no-cache`, because a photo can be deleted and the
+browser should ask again rather than show it from its cache. It
 is the `/reports/bills.csv` pattern again — a plain request with no circuit,
 whose token comes from `HttpContext.User`.
 
 ![The Spending page on a desktop](../../docs/screenshots/spending.png)
 
-**Import** sits beside **Scan receipt**, with **Add expense** under both on a
+**Import** sits beside **Scan receipt** in your Personal space (hidden in shared
+spaces because bank accounts are personal), with **Add expense** under both on a
 phone. It opens `ImportSheet`, full screen on a phone and a centred dialog on a
 desktop, in three steps:
 
@@ -469,10 +514,12 @@ window, and a free-form range gives a hundred ways to ask a question nobody asks
 ### 📥 CSV export
 
 The Export CSV button is a plain `<a href="reports/bills.csv?range=..." download>`
+(carrying `&spaceId={id}` when a space is active)
 pointing at a Minimal API endpoint mapped in this app's own `Program.cs`. It
-re-parses the range through the same `ReportRanges` helper the page uses, so an
-export can never cover a different set of bills than the page it was downloaded
-from.
+re-parses the range through the same `ReportRanges` helper the page uses, and
+forwards `spaceId` as `X-Space-Id`, so an export can never cover a different set
+of bills or a different space than the page it was downloaded from (and returns
+**404** for a space the caller does not belong to).
 
 That endpoint hands the window to the API rather than filtering a list here: the
 list endpoint pages, so "download everything and filter it" would export the
@@ -574,10 +621,12 @@ the publishing page is a subscriber too.
 A RESTful ASP.NET Core Minimal API (`/restapi/BillDtos`) supporting GET, POST,
 PUT, and DELETE. See the [API README](../../BillsMinimalApi/README.md).
 
-No call from this app passes an owner. Bills are scoped server-side by an EF
-Core global query filter, so `BillService` asks for "the bills" and gets the
-signed-in user's — and a request for a bill belonging to somebody else comes
-back **404**, which `BillService` already handles as "it's gone".
+`BillService`, `ExpenseService` and `SpaceService` forward the active space from
+`SpaceState.ActiveSpaceId` via the `X-Space-Id` header (or `?spaceId=` on the
+HTTP proxy endpoints `/reports/bills.csv` and `/receipt-photo/{id}`). Data is
+scoped server-side by an EF Core global query filter, so asking for a space you
+do not belong to or an item in another space comes back **404**, which
+`BillService` already handles as "it's gone".
 
 Writes go through `BillService`, which returns a `BillWriteResult` rather than a
 bool: the UI has to say something different for "you lost a race, reload" (409,
@@ -601,10 +650,11 @@ return the same `ExpenseWriteResult` as every other write.
   `.razor.css` files
 - **Blazor `EditForm` validation**
 - **Event-driven updates using a pub/sub service**
-- **One script of our own**: `wwwroot/js/theme.js`, and only because the theme
-  has to be on the `<html>` element before first paint
-- Charts are hand-rolled inline SVG — no charting library, and no JS interop
-  anywhere else
+- **Two small scripts of our own**: `wwwroot/js/theme.js` (so the theme is on
+  `<html>` before first paint) and `wwwroot/js/spaces.js` (for `localStorage`
+  space persistence and invite clipboard copy)
+- Charts are hand-rolled inline SVG — no charting library, and no JS charting or
+  UI dependencies anywhere else
 
 ### Backend
 
@@ -644,8 +694,14 @@ pages. Toasts dismiss themselves after four seconds.
 
 ## ✅ What is here
 
-- [x] Sign in, register and sign out — cookie auth carrying the API's bearer
-      token, with every page and the CSV endpoint closed to anonymous visitors
+- [x] Sign in, register (with optional display name), edit display name, and sign
+      out — cookie auth carrying the API's bearer token, with every page,
+      `/receipt-photo/{id}`, and the CSV endpoint closed to anonymous visitors
+- [x] Shared spaces — space switcher (phone top bar + desktop sidebar,
+      remembered in `localStorage`), Manage Space sheet (rename, members,
+      single-use 7-day invite links, leave with last-member delete guard),
+      `/join/{token}` invite flow, and moving non-repeating bills and standalone
+      expenses between spaces
 - [x] Overview built around one sentence: what you owe, how much of it is late,
       how old the oldest is, what lands in the next 30 days
 - [x] Overdue as a derived first-class state — filter, count, aging strip,
