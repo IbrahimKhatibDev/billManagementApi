@@ -30,9 +30,15 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
     public DbSet<Bill> Bills => Set<Bill>();
 
+    public DbSet<BillSplit> BillSplits => Set<BillSplit>();
+
     public DbSet<BillSeries> BillSeries => Set<BillSeries>();
 
     public DbSet<Expense> Expenses => Set<Expense>();
+
+    public DbSet<ExpenseSplit> ExpenseSplits => Set<ExpenseSplit>();
+
+    public DbSet<Settlement> Settlements => Set<Settlement>();
 
     public DbSet<ReceiptPhoto> ReceiptPhotos => Set<ReceiptPhoto>();
 
@@ -500,6 +506,96 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
         // The same fail-closed ownership rule as Bills — see the comment there.
         bankRow.HasQueryFilter(r => r.OwnerId == _currentUser.Id);
+
+        var expenseSplit = modelBuilder.Entity<ExpenseSplit>();
+
+        expenseSplit.HasKey(s => new { s.ExpenseId, s.UserId });
+
+        expenseSplit.Property(s => s.UserId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        expenseSplit.HasOne<Expense>()
+            .WithMany()
+            .HasForeignKey(s => s.ExpenseId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        expenseSplit.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(s => s.UserId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        expenseSplit.HasIndex(s => s.UserId);
+
+        var billSplit = modelBuilder.Entity<BillSplit>();
+
+        billSplit.HasKey(s => new { s.BillId, s.UserId });
+
+        billSplit.Property(s => s.UserId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        billSplit.HasOne<Bill>()
+            .WithMany()
+            .HasForeignKey(s => s.BillId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        billSplit.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(s => s.UserId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        billSplit.HasIndex(s => s.UserId);
+
+        var settlement = modelBuilder.Entity<Settlement>();
+
+        settlement.HasOne<Space>()
+            .WithMany()
+            .HasForeignKey(s => s.SpaceId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        settlement.Property(s => s.FromUserId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        settlement.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(s => s.FromUserId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        settlement.Property(s => s.ToUserId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        settlement.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(s => s.ToUserId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        settlement.Property(s => s.Amount)
+            .HasColumnType("decimal(18,2)");
+
+        settlement.Property(s => s.Date)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        settlement.Property(s => s.Note)
+            .HasMaxLength(SpaceLimits.MaxSettlementNoteLength);
+
+        settlement.Property(s => s.CreateTime)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        settlement.HasIndex(s => new { s.SpaceId, s.Date });
+
+        settlement.ToTable(table =>
+        {
+            table.HasCheckConstraint("CK_Settlements_Amount", "\"Amount\" > 0");
+            table.HasCheckConstraint("CK_Settlements_DistinctUsers", "\"FromUserId\" <> \"ToUserId\"");
+        });
+
+        // The same fail-closed space rule as Bills — see the comment there.
+        settlement.HasQueryFilter(s => s.SpaceId == _currentSpace.Id);
     }
 
     // Every endpoint calls SaveChangesAsync, so overriding only the synchronous
@@ -567,7 +663,7 @@ public class AppDbContext : IdentityDbContext<AppUser>
         }
 
         // ISpaceRecord covers space-scoped tables (Bill, BillSeries, Expense,
-        // ReceiptPhoto). Unlike IOwnedRecord.OwnerId, SpaceId is NOT marked
+        // ReceiptPhoto, Settlement). Unlike IOwnedRecord.OwnerId, SpaceId is NOT marked
         // immutable on Modified so items can be explicitly moved between spaces.
         foreach (var entry in ChangeTracker.Entries<ISpaceRecord>())
         {

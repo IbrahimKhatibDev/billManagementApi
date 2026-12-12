@@ -329,6 +329,22 @@ namespace BillsMinimalApi.Migrations
                         });
                 });
 
+            modelBuilder.Entity("BillsMinimalApi.Models.BillSplit", b =>
+                {
+                    b.Property<long>("BillId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("UserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.HasKey("BillId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("BillSplits");
+                });
+
             modelBuilder.Entity("BillsMinimalApi.Models.Expense", b =>
                 {
                     b.Property<long>("Id")
@@ -389,6 +405,22 @@ namespace BillsMinimalApi.Migrations
                     b.ToTable("Expenses");
                 });
 
+            modelBuilder.Entity("BillsMinimalApi.Models.ExpenseSplit", b =>
+                {
+                    b.Property<long>("ExpenseId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("UserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.HasKey("ExpenseId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("ExpenseSplits");
+                });
+
             modelBuilder.Entity("BillsMinimalApi.Models.ReceiptPhoto", b =>
                 {
                     b.Property<long>("Id")
@@ -428,6 +460,56 @@ namespace BillsMinimalApi.Migrations
                     b.ToTable("ReceiptPhotos", t =>
                         {
                             t.HasCheckConstraint("CK_ReceiptPhotos_Position", "\"Position\" BETWEEN 1 AND 4");
+                        });
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.Settlement", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<DateTime>("CreateTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("Date")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FromUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(140)
+                        .HasColumnType("character varying(140)");
+
+                    b.Property<long>("SpaceId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ToUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FromUserId");
+
+                    b.HasIndex("ToUserId");
+
+                    b.HasIndex("SpaceId", "Date");
+
+                    b.ToTable("Settlements", t =>
+                        {
+                            t.HasCheckConstraint("CK_Settlements_Amount", "\"Amount\" > 0");
+
+                            t.HasCheckConstraint("CK_Settlements_DistinctUsers", "\"FromUserId\" <> \"ToUserId\"");
                         });
                 });
 
@@ -744,6 +826,21 @@ namespace BillsMinimalApi.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("BillsMinimalApi.Models.BillSplit", b =>
+                {
+                    b.HasOne("BillsMinimalApi.Models.Bill", null)
+                        .WithMany()
+                        .HasForeignKey("BillId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("BillsMinimalApi.Models.Expense", b =>
                 {
                     b.HasOne("BillsMinimalApi.Models.Bill", "Bill")
@@ -800,6 +897,21 @@ namespace BillsMinimalApi.Migrations
                     b.Navigation("Items");
                 });
 
+            modelBuilder.Entity("BillsMinimalApi.Models.ExpenseSplit", b =>
+                {
+                    b.HasOne("BillsMinimalApi.Models.Expense", null)
+                        .WithMany()
+                        .HasForeignKey("ExpenseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("BillsMinimalApi.Models.ReceiptPhoto", b =>
                 {
                     b.HasOne("BillsMinimalApi.Models.Expense", null)
@@ -812,6 +924,27 @@ namespace BillsMinimalApi.Migrations
                         .WithMany()
                         .HasForeignKey("SpaceId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.Settlement", b =>
+                {
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("FromUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("ToUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

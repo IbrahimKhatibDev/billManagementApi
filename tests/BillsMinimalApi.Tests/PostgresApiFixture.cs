@@ -263,7 +263,7 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         // All space-owned and bank tables named explicitly; non-Personal spaces
         // are deleted while user-a, user-b, and demo's Personal spaces stay.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"BankRows\", \"BankAccounts\", \"Bills\", \"BillSeries\", \"Expenses\", \"ExpenseItems\", \"ReceiptPhotos\", \"SpaceInvites\" RESTART IDENTITY CASCADE");
+            "TRUNCATE \"BankRows\", \"BankAccounts\", \"Bills\", \"BillSplits\", \"BillSeries\", \"Expenses\", \"ExpenseSplits\", \"ExpenseItems\", \"ReceiptPhotos\", \"Settlements\", \"SpaceInvites\" RESTART IDENTITY CASCADE");
         await db.Database.ExecuteSqlRawAsync(
             "DELETE FROM \"Spaces\" WHERE NOT \"IsPersonal\"");
     }
