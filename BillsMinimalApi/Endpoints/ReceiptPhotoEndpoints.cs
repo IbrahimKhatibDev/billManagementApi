@@ -255,6 +255,12 @@ public static class ReceiptPhotoEndpoints
 
         foreach (var key in uploadedKeys)
         {
+            if (cleanupCts.IsCancellationRequested)
+            {
+                failedKeys.Add(key);
+                continue;
+            }
+
             try
             {
                 await store.DeleteAsync(key, cleanupCts.Token);
@@ -272,6 +278,7 @@ public static class ReceiptPhotoEndpoints
         if (failedKeys.Count == 0)
             return;
 
+        using var dbFallbackCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
             db.ChangeTracker.Clear();
@@ -287,7 +294,7 @@ public static class ReceiptPhotoEndpoints
                 });
             }
 
-            await db.SaveChangesAsync(cleanupCts.Token);
+            await db.SaveChangesAsync(dbFallbackCts.Token);
             deletionSignal.Notify();
         }
         catch (Exception ex)
