@@ -286,7 +286,22 @@ public sealed class SpaceMigrationAndScopingTests : ApiTestBase
                 WHERE e."Merchant" = 'Corner Grocery';
                 """);
 
-            // Now apply AddSpaces (and any latest migrations).
+            // First apply AddSpaces and verify it backfilled ReceiptPhotos.SpaceId
+            // before MoveReceiptPhotosToObjectStorage clears pre-launch photo rows.
+            await migrator.MigrateAsync("20261211184225_AddSpaces");
+
+            var spaceIdAtAddSpaces = await db.Database
+                .SqlQueryRaw<long>("SELECT \"Id\" AS \"Value\" FROM \"Spaces\" WHERE \"PersonalOwnerId\" = 'legacy-u1'")
+                .SingleAsync();
+            var expenseIdAtAddSpaces = await db.Database
+                .SqlQueryRaw<long>("SELECT \"Id\" AS \"Value\" FROM \"Expenses\" WHERE \"Merchant\" = 'Corner Grocery'")
+                .SingleAsync();
+            var photoSpaceId = await db.Database
+                .SqlQuery<long>($"SELECT \"SpaceId\" AS \"Value\" FROM \"ReceiptPhotos\" WHERE \"ExpenseId\" = {expenseIdAtAddSpaces}")
+                .SingleAsync();
+            Assert.Equal(spaceIdAtAddSpaces, photoSpaceId);
+
+            // Now apply all subsequent migrations (AddSplitsAndSettlements, MoveReceiptPhotosToObjectStorage).
             await migrator.MigrateAsync();
 
             var user = await db.Users.AsNoTracking().SingleAsync(u => u.Id == "legacy-u1");
@@ -317,8 +332,17 @@ public sealed class SpaceMigrationAndScopingTests : ApiTestBase
             Assert.Equal(space.Id, expense.SpaceId);
             Assert.Equal("legacy-u1", expense.PaidByUserId);
 
-            var photo = await db.ReceiptPhotos.IgnoreQueryFilters().AsNoTracking().SingleAsync(p => p.ExpenseId == expense.Id);
-            Assert.Equal(space.Id, photo.SpaceId);
+            Assert.Empty(await db.ReceiptPhotos.IgnoreQueryFilters().AsNoTracking().ToListAsync());
+
+            var migratedColumns = await db.Database
+                .SqlQueryRaw<int>("""
+                    SELECT COUNT(*)::int AS "Value"
+                    FROM information_schema.columns
+                    WHERE table_name = 'ReceiptPhotos'
+                      AND column_name IN ('StorageKey', 'SizeBytes')
+                    """)
+                .SingleAsync();
+            Assert.Equal(2, migratedColumns);
         }
         finally
         {

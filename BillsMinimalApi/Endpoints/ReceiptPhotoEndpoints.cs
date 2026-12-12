@@ -1,5 +1,6 @@
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Photos;
 using BillsMinimalApi.Queries;
 using BillsMinimalApi.Receipts;
 using Microsoft.EntityFrameworkCore;
@@ -25,6 +26,13 @@ public static class ReceiptPhotoEndpoints
     /// one stops showing at once instead of lingering in a phone's cache.</summary>
     public const string CacheControl = "private, no-cache";
 
+    public const string NoSniff = "nosniff";
+
+    public const string StorageUnavailableMessage =
+        "Photo storage is temporarily unavailable — try again.";
+
+    private const string LogCategory = "BillsMinimalApi.ReceiptPhotos";
+
     public static void MapReceiptPhotoEndpoints(this IEndpointRouteBuilder app)
     {
         // STORE PHOTOS ON AN EXPENSE
@@ -38,6 +46,10 @@ public static class ReceiptPhotoEndpoints
             long id,
             IFormFileCollection files,
             AppDbContext db,
+            IReceiptPhotoStore store,
+            PhotoDeletionSignal deletionSignal,
+            TimeProvider time,
+            ILoggerFactory loggers,
             CancellationToken cancellationToken) =>
         {
             var photos = files.GetFiles(ImageUploadRules.FieldName);
@@ -71,14 +83,49 @@ public static class ReceiptPhotoEndpoints
             // keeps every position inside 1 to 4.
             var free = Enumerable.Range(1, ImageUploadRules.MaxPhotos).Except(taken).ToList();
 
+            var prepared = new List<(string Key, ReceiptImage Image, int Position)>(photos.Count);
             for (var i = 0; i < photos.Count; i++)
+            {
+                var normalizedType = ImageUploadRules.NormalizeType(photos[i].ContentType)!;
+                var rawBytes = await ImageUploadRules.ReadAsync(photos[i], cancellationToken);
+                var normalized = ReceiptImageNormalizer.Normalize(new ReceiptImage(normalizedType, rawBytes));
+                prepared.Add((PhotoStorageKeys.NewKey(), normalized, free[i]));
+            }
+
+            var logger = loggers.CreateLogger(LogCategory);
+            var uploadedKeys = new List<string>(prepared.Count);
+
+            // Upload objects outside any database transaction so slow storage calls
+            // never hold a Postgres connection or lock open.
+            try
+            {
+                foreach (var item in prepared)
+                {
+                    await store.PutAsync(item.Key, item.Image.Bytes, item.Image.ContentType, cancellationToken);
+                    uploadedKeys.Add(item.Key);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                await CleanupUploadedAsync(uploadedKeys, store, db, deletionSignal, time, logger);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning("Photo storage upload failed: {ExceptionType}", ex.GetType().Name);
+                await CleanupUploadedAsync(uploadedKeys, store, db, deletionSignal, time, logger);
+                return Results.Problem(StorageUnavailableMessage, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
+            foreach (var item in prepared)
             {
                 db.ReceiptPhotos.Add(new ReceiptPhoto
                 {
                     ExpenseId = id,
-                    Position = free[i],
-                    ContentType = ImageUploadRules.NormalizeType(photos[i].ContentType)!,
-                    Bytes = await ImageUploadRules.ReadAsync(photos[i], cancellationToken),
+                    Position = item.Position,
+                    ContentType = item.Image.ContentType,
+                    StorageKey = item.Key,
+                    SizeBytes = item.Image.Bytes.Length,
                 });
             }
 
@@ -94,10 +141,15 @@ public static class ReceiptPhotoEndpoints
                 // Only two failures are the caller's to retry: two uploads to
                 // one expense at once (the unique index on (ExpenseId,
                 // Position) let one in), and the expense being deleted
-                // meanwhile (a foreign-key violation). Nothing of this request
-                // was stored. Any other database failure is not caught here, so
-                // it is logged and answered as a 500.
+                // meanwhile (a foreign-key violation). Clean up uploaded
+                // objects so none are orphaned in storage.
+                await CleanupUploadedAsync(uploadedKeys, store, db, deletionSignal, time, logger);
                 return Results.Conflict("The expense changed while its photos were being stored — try again.");
+            }
+            catch
+            {
+                await CleanupUploadedAsync(uploadedKeys, store, db, deletionSignal, time, logger);
+                throw;
             }
 
             return Results.Created(
@@ -112,41 +164,138 @@ public static class ReceiptPhotoEndpoints
 
         // GET ONE PHOTO
         //
-        // The only query in the API that reads Bytes. Private, because the
-        // bytes are one user's; `no-cache`, because a photo can be deleted: the
+        // Streams the stored object by StorageKey. Private, because the bytes
+        // are one space's; `no-cache`, because a photo can be deleted: the
         // browser asks again every time rather than showing one from its cache.
         group.MapGet("/{id:long}", async (
             long id,
             AppDbContext db,
+            IReceiptPhotoStore store,
+            ILoggerFactory loggers,
             HttpContext http,
             CancellationToken cancellationToken) =>
         {
             var photo = await db.ReceiptPhotos
                 .AsNoTracking()
                 .Where(p => p.Id == id)
-                .Select(p => new { p.ContentType, p.Bytes })
+                .Select(p => new { p.ContentType, p.StorageKey })
                 .SingleOrDefaultAsync(cancellationToken);
 
             if (photo is null)
                 return Results.NotFound();
 
-            http.Response.Headers.CacheControl = CacheControl;
+            var logger = loggers.CreateLogger(LogCategory);
+            Stream? stream;
+            try
+            {
+                stream = await store.OpenReadAsync(photo.StorageKey, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(
+                    "Receipt photo {PhotoId} could not be read: {ExceptionType}",
+                    id,
+                    ex.GetType().Name);
+                return Results.Problem(StorageUnavailableMessage, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
 
-            return Results.File(photo.Bytes, photo.ContentType);
+            if (stream is null)
+            {
+                logger.LogWarning("Receipt photo {PhotoId} missing from storage", id);
+                return Results.NotFound();
+            }
+
+            http.Response.Headers.CacheControl = CacheControl;
+            http.Response.Headers.XContentTypeOptions = NoSniff;
+
+            return Results.Stream(stream, photo.ContentType);
         });
 
         // DELETE ONE PHOTO
         //
-        // ExecuteDelete, so the bytes are never loaded just to be thrown away.
-        // The ownership filter applies to it like any other query, so someone
-        // else's photo deletes nothing and is a 404.
-        group.MapDelete("/{id:long}", async (long id, AppDbContext db, CancellationToken cancellationToken) =>
+        // ExecuteDelete fires the database AFTER DELETE trigger to enqueue the
+        // object deletion in PendingPhotoDeletions, then notifies the worker.
+        // The ownership filter applies like any other query, so someone else's
+        // photo deletes nothing and is a 404.
+        group.MapDelete("/{id:long}", async (
+            long id,
+            AppDbContext db,
+            PhotoDeletionSignal deletionSignal,
+            CancellationToken cancellationToken) =>
         {
             var deleted = await db.ReceiptPhotos
                 .Where(p => p.Id == id)
                 .ExecuteDeleteAsync(cancellationToken);
 
-            return deleted == 0 ? Results.NotFound() : Results.NoContent();
+            if (deleted == 0)
+                return Results.NotFound();
+
+            deletionSignal.Notify();
+            return Results.NoContent();
         });
+    }
+
+    private static async Task CleanupUploadedAsync(
+        IReadOnlyList<string> uploadedKeys,
+        IReceiptPhotoStore store,
+        AppDbContext db,
+        PhotoDeletionSignal deletionSignal,
+        TimeProvider time,
+        ILogger logger)
+    {
+        if (uploadedKeys.Count == 0)
+            return;
+
+        using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var failedKeys = new List<string>();
+
+        foreach (var key in uploadedKeys)
+        {
+            try
+            {
+                await store.DeleteAsync(key, cleanupCts.Token);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(
+                    "Photo cleanup failed for key {StorageKey}: {ExceptionType}",
+                    key,
+                    ex.GetType().Name);
+                failedKeys.Add(key);
+            }
+        }
+
+        if (failedKeys.Count == 0)
+            return;
+
+        try
+        {
+            db.ChangeTracker.Clear();
+            var now = time.GetUtcNow().UtcDateTime;
+            foreach (var key in failedKeys)
+            {
+                db.PendingPhotoDeletions.Add(new PendingPhotoDeletion
+                {
+                    StorageKey = key,
+                    EnqueuedAt = now,
+                    NextAttemptAt = now,
+                    Attempts = 0,
+                });
+            }
+
+            await db.SaveChangesAsync(cleanupCts.Token);
+            deletionSignal.Notify();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                "Failed to enqueue {Count} orphaned photo deletions: {ExceptionType}",
+                failedKeys.Count,
+                ex.GetType().Name);
+        }
     }
 }

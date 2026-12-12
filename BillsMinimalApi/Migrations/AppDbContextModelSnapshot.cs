@@ -421,7 +421,7 @@ namespace BillsMinimalApi.Migrations
                     b.ToTable("ExpenseSplits");
                 });
 
-            modelBuilder.Entity("BillsMinimalApi.Models.ReceiptPhoto", b =>
+            modelBuilder.Entity("BillsMinimalApi.Models.PendingPhotoDeletion", b =>
                 {
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
@@ -429,9 +429,37 @@ namespace BillsMinimalApi.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<byte[]>("Bytes")
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<DateTime>("EnqueuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("StorageKey")
                         .IsRequired()
-                        .HasColumnType("bytea");
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NextAttemptAt", "Id")
+                        .HasDatabaseName("IX_PendingPhotoDeletions_NextAttemptAt");
+
+                    b.ToTable("PendingPhotoDeletions");
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.ReceiptPhoto", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
                     b.Property<string>("ContentType")
                         .IsRequired()
@@ -447,12 +475,23 @@ namespace BillsMinimalApi.Migrations
                     b.Property<int>("Position")
                         .HasColumnType("integer");
 
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint");
+
                     b.Property<long>("SpaceId")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.HasKey("Id");
 
                     b.HasIndex("SpaceId");
+
+                    b.HasIndex("StorageKey")
+                        .IsUnique();
 
                     b.HasIndex("ExpenseId", "Position")
                         .IsUnique();
@@ -460,6 +499,8 @@ namespace BillsMinimalApi.Migrations
                     b.ToTable("ReceiptPhotos", t =>
                         {
                             t.HasCheckConstraint("CK_ReceiptPhotos_Position", "\"Position\" BETWEEN 1 AND 4");
+
+                            t.HasCheckConstraint("CK_ReceiptPhotos_SizeBytes", "\"SizeBytes\" > 0");
                         });
                 });
 

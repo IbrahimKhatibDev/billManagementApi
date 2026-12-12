@@ -4,6 +4,7 @@ using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Photos;
 using BillsMinimalApi.Receipts;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -68,6 +69,10 @@ public sealed class PostgresApiFixture : IAsyncLifetime
 
     /// <summary>Connection string of the running Postgres test container.</summary>
     public string ConnectionString => _container.GetConnectionString();
+
+    /// <summary>Isolated per-run local photo storage directory.</summary>
+    public string PhotoStorageDirectory { get; } =
+        Path.Combine(Path.GetTempPath(), $"bills-api-photos-{Guid.NewGuid():N}");
 
     public const string UserEmail = "user-a@tests.local";
 
@@ -138,6 +143,11 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         Environment.SetEnvironmentVariable("RateLimiting__Auth__PermitLimit", "1000000");
         Environment.SetEnvironmentVariable("RateLimiting__Ready__PermitLimit", "1000000");
         Environment.SetEnvironmentVariable("RateLimiting__ReceiptReads__PermitLimit", "1000000");
+
+        // Keep tests on an isolated local photo directory even if R2 env vars
+        // are exported on the host machine.
+        Environment.SetEnvironmentVariable("PhotoStorage__Provider", "Local");
+        Environment.SetEnvironmentVariable("PhotoStorage__LocalPath", PhotoStorageDirectory);
 
         _factory = WithReceiptReader(new WebApplicationFactory<Program>(), ReceiptReader)
             .WithWebHostBuilder(builder =>
@@ -239,6 +249,18 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         }
 
         await _container.DisposeAsync();
+
+        try
+        {
+            if (Directory.Exists(PhotoStorageDirectory))
+            {
+                Directory.Delete(PhotoStorageDirectory, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best-effort temp directory cleanup.
+        }
     }
 
     /// <summary>
@@ -263,9 +285,24 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         // All space-owned and bank tables named explicitly; non-Personal spaces
         // are deleted while user-a, user-b, and demo's Personal spaces stay.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"BankRows\", \"BankAccounts\", \"Bills\", \"BillSplits\", \"BillSeries\", \"Expenses\", \"ExpenseSplits\", \"ExpenseItems\", \"ReceiptPhotos\", \"Settlements\", \"SpaceInvites\" RESTART IDENTITY CASCADE");
+            "TRUNCATE \"BankRows\", \"BankAccounts\", \"Bills\", \"BillSplits\", \"BillSeries\", \"Expenses\", \"ExpenseSplits\", \"ExpenseItems\", \"ReceiptPhotos\", \"PendingPhotoDeletions\", \"Settlements\", \"SpaceInvites\" RESTART IDENTITY CASCADE");
         await db.Database.ExecuteSqlRawAsync(
             "DELETE FROM \"Spaces\" WHERE NOT \"IsPersonal\"");
+
+        if (Directory.Exists(PhotoStorageDirectory))
+        {
+            foreach (var entry in Directory.EnumerateFileSystemEntries(PhotoStorageDirectory))
+            {
+                if (Directory.Exists(entry))
+                {
+                    Directory.Delete(entry, recursive: true);
+                }
+                else
+                {
+                    File.Delete(entry);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -358,19 +395,27 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     {
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var store = scope.ServiceProvider.GetRequiredService<IReceiptPhotoStore>();
 
         var spaceId = ResolveSpaceId(ownerId, spaceId: null);
+        var photos = new List<ReceiptPhoto>(images.Length);
 
-        var photos = images
-            .Select((bytes, index) => new ReceiptPhoto
+        for (var index = 0; index < images.Length; index++)
+        {
+            var bytes = images[index];
+            var key = PhotoStorageKeys.NewKey();
+            await store.PutAsync(key, bytes, "image/jpeg", CancellationToken.None);
+
+            photos.Add(new ReceiptPhoto
             {
                 ExpenseId = expenseId,
                 SpaceId = spaceId,
                 Position = index + 1,
                 ContentType = "image/jpeg",
-                Bytes = bytes,
-            })
-            .ToList();
+                StorageKey = key,
+                SizeBytes = bytes.Length,
+            });
+        }
 
         db.ReceiptPhotos.AddRange(photos);
         await db.SaveChangesAsync();

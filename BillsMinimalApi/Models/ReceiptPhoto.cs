@@ -3,8 +3,8 @@ namespace BillsMinimalApi.Models;
 /// <summary>
 /// One photo of the receipt behind an expense. An entity of its own rather
 /// than something <see cref="Expense"/> owns, so that reading expenses never
-/// loads image bytes: nothing reaches <see cref="Bytes"/> except the one route
-/// that serves a photo.
+/// loads storage metadata unnecessarily: nothing touches <see cref="StorageKey"/>
+/// except the photo routes and deletion outbox.
 /// </summary>
 public class ReceiptPhoto : ISpaceRecord
 {
@@ -26,7 +26,9 @@ public class ReceiptPhoto : ISpaceRecord
     /// <summary><c>image/jpeg</c>, <c>image/png</c> or <c>image/webp</c>.</summary>
     public string ContentType { get; set; } = string.Empty;
 
-    public byte[] Bytes { get; set; } = Array.Empty<byte>();
+    public string StorageKey { get; set; } = string.Empty;
+
+    public long SizeBytes { get; set; }
 
     public DateTime CreateTime { get; set; }
 }

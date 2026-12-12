@@ -28,6 +28,8 @@ public static class PhotoStorageSetup
 
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<PhotoDeletionSignal>();
+        services.AddSingleton<PhotoDeletionProcessor>();
+        services.AddHostedService<PhotoDeletionWorker>();
 
         var options = section.Get<PhotoStorageOptions>() ?? new PhotoStorageOptions();
         var provider = options.Provider?.Trim();

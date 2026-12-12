@@ -4,6 +4,7 @@ using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.Mappers;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Photos;
 using BillsMinimalApi.Queries;
 using BillsMinimalApi.Repeating;
 using BillsMinimalApi.Spaces;
@@ -755,6 +756,7 @@ public static class ExpenseEndpoints
             AppDbContext db,
             ICurrentUser currentUser,
             ICurrentSpace currentSpace,
+            PhotoDeletionSignal deletionSignal,
             CancellationToken cancellationToken) =>
         {
             if (currentSpace.IsPersonal)
@@ -768,6 +770,7 @@ public static class ExpenseEndpoints
 
                 db.Expenses.Remove(existing);
                 await db.SaveChangesAsync(cancellationToken);
+                deletionSignal.Notify();
 
                 return Results.NoContent();
             }
@@ -776,7 +779,7 @@ public static class ExpenseEndpoints
                 return Results.Unauthorized();
 
             var strategy = db.Database.CreateExecutionStrategy();
-            return await strategy.ExecuteAsync<IResult>(async ct =>
+            var outcome = await strategy.ExecuteAsync(async ct =>
             {
                 db.ChangeTracker.Clear();
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -785,25 +788,32 @@ public static class ExpenseEndpoints
 
                 var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
                 if (!memberIds.Contains(userId))
-                    return Results.NotFound();
+                    return (Result: Results.NotFound(), Deleted: false);
 
                 var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, ct);
                 if (existing is null)
-                    return Results.NotFound();
+                    return (Result: Results.NotFound(), Deleted: false);
 
                 if (existing.BillId is not null)
-                    return Results.Conflict(FromBillMessage);
+                    return (Result: Results.Conflict(FromBillMessage), Deleted: false);
 
                 var splits = await SplitRules.LoadExpenseSplitsAsync(db, existing.Id, ct);
                 if (SplitRules.IsLockedByFormerMember(memberIds, existing.PaidByUserId, splits))
-                    return Results.Conflict(SpaceMessages.LockedByFormerMember);
+                    return (Result: Results.Conflict(SpaceMessages.LockedByFormerMember), Deleted: false);
 
                 db.Expenses.Remove(existing);
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
 
-                return Results.NoContent();
+                return (Result: Results.NoContent(), Deleted: true);
             }, cancellationToken);
+
+            if (outcome.Deleted)
+            {
+                deletionSignal.Notify();
+            }
+
+            return outcome.Result;
         });
     }
 }
