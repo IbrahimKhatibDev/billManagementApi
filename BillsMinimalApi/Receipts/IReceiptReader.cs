@@ -17,21 +17,27 @@ public sealed record ReceiptReaderResult(
     string? FailureReason,
     string? Model = null,
     long? InputTokens = null,
-    long? OutputTokens = null)
+    long? OutputTokens = null,
+    long? CachedInputTokens = null,
+    bool Escalated = false)
 {
     public static ReceiptReaderResult Read(
         RawReceiptReading reading,
         string? model = null,
         long? inputTokens = null,
-        long? outputTokens = null) =>
-        new(reading, null, model, inputTokens, outputTokens);
+        long? outputTokens = null,
+        long? cachedInputTokens = null,
+        bool escalated = false) =>
+        new(reading, null, model, inputTokens, outputTokens, cachedInputTokens, escalated);
 
     public static ReceiptReaderResult Failed(
         string reason,
         string? model = null,
         long? inputTokens = null,
-        long? outputTokens = null) =>
-        new(null, reason, model, inputTokens, outputTokens);
+        long? outputTokens = null,
+        long? cachedInputTokens = null,
+        bool escalated = false) =>
+        new(null, reason, model, inputTokens, outputTokens, cachedInputTokens, escalated);
 }
 
 /// <summary>
