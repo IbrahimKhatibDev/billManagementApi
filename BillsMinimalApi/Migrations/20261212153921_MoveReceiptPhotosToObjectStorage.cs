@@ -70,7 +70,7 @@ namespace BillsMinimalApi.Migrations
                 RETURNS TRIGGER AS $$
                 BEGIN
                     INSERT INTO "PendingPhotoDeletions" ("StorageKey", "EnqueuedAt", "NextAttemptAt", "Attempts")
-                    VALUES (OLD."StorageKey", NOW() AT TIME ZONE 'UTC', NOW() AT TIME ZONE 'UTC', 0);
+                    VALUES (OLD."StorageKey", NOW(), NOW(), 0);
                     RETURN OLD;
                 END;
                 $$ LANGUAGE plpgsql;

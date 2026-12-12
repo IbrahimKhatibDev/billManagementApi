@@ -468,6 +468,34 @@ public sealed class ReceiptPhotoObjectStorageTests : ApiTestBase
         Assert.Equal(2, await DrainNowAsync(host, processor));
         Assert.Empty(await ReadPendingDeletionsAsync());
         Assert.All(keysC, k => Assert.False(File.Exists(BackingFilePath(host.TempDirectory, k))));
+
+        // (d) Non-UTC Postgres session timezone still enqueues UTC EnqueuedAt / NextAttemptAt
+        var expD = await CreateExpenseAsync(client, "Non-UTC Session Delete");
+        var photoD = Assert.Single(await UploadPhotosAsync(client, expD.Id, (TestPhotos.Jpeg, TestPhotos.Bytes(6))));
+        var keyD = (await ReadPhotoRowAsync(photoD)).StorageKey;
+        var pathD = BackingFilePath(host.TempDirectory, keyD);
+        Assert.True(File.Exists(pathD));
+
+        var beforeDeleteUtc = DateTime.UtcNow;
+        await Fixture.ExecuteInScopeAsync(async sp =>
+        {
+            var db = sp.GetRequiredService<AppDbContext>();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlRawAsync("SET LOCAL TIME ZONE 'America/Toronto'");
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"DELETE FROM \"ReceiptPhotos\" WHERE \"Id\" = {photoD}");
+            await tx.CommitAsync();
+        });
+        var afterDeleteUtc = DateTime.UtcNow;
+
+        var outboxD = Assert.Single(await ReadPendingDeletionsAsync());
+        Assert.Equal(keyD, outboxD.StorageKey);
+        Assert.InRange(outboxD.EnqueuedAt, beforeDeleteUtc.AddSeconds(-5), afterDeleteUtc.AddSeconds(5));
+        Assert.InRange(outboxD.NextAttemptAt, beforeDeleteUtc.AddSeconds(-5), afterDeleteUtc.AddSeconds(5));
+
+        Assert.Equal(1, await DrainNowAsync(host, processor));
+        Assert.Empty(await ReadPendingDeletionsAsync());
+        Assert.False(File.Exists(pathD));
     }
 
     [Fact]

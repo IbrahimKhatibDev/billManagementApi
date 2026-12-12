@@ -42,5 +42,6 @@ RUN apt-get update \
 ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
 COPY --from=build /app/publish .
+RUN mkdir -p /app/data/receipt-photos && chown -R "$APP_UID:$APP_UID" /app/data
 USER $APP_UID
 ENTRYPOINT ["dotnet", "BillsMinimalApi.dll"]

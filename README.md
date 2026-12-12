@@ -432,7 +432,7 @@ or space exists, which is a thing user B should not be able to learn.
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
-ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, server-side `SkiaSharp` receipt image normalization, Gemini and Claude request/response handling, two-tier escalation heuristics and provider wiring, photo storage options, key validation, local/S3 stores, and deletion outbox backoff/draining, reading bank CSV files — encodings, separators, dates, money, columns and
+ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, server-side `SkiaSharp` receipt image normalization, Gemini and Claude request/response handling, two-tier escalation heuristics and provider wiring, photo storage options, key validation, local/S3 stores, and deletion outbox backoff, reading bank CSV files — encodings, separators, dates, money, columns and
 the sample exports of five banks — the rules that sort their rows (including
 cross-space labels), space contracts and display-name normalization, invite
 token hashing, invite-path log redaction, integer-cent split division, net

@@ -11,6 +11,17 @@ public sealed class PhotoDeletionSignal
 
     public async ValueTask WaitAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (_channel.Reader.TryRead(out _))
+        {
+            while (_channel.Reader.TryRead(out _))
+            {
+            }
+
+            return;
+        }
+
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         linked.CancelAfter(timeout);
 
