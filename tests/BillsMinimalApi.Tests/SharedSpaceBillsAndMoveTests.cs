@@ -214,7 +214,7 @@ public sealed class SharedSpaceBillsAndMoveTests(PostgresApiFixture fixture) : A
         using var spaceA = Fixture.WithSpace(Client, shared.Id);
         using var spaceB = Fixture.WithSpace(Fixture.OtherClient, shared.Id);
 
-        // Expense create by User B stamps User B and ignores client-supplied PaidByUserId.
+        // Expense create by User B with omitted PaidByUserId stamps User B and ignores spoofed PaidByName.
         var expCreateResp = await spaceB.PostAsJsonAsync(Routes.Expenses, new ExpenseDto
         {
             Merchant = "Hardware Store",
@@ -222,7 +222,6 @@ public sealed class SharedSpaceBillsAndMoveTests(PostgresApiFixture fixture) : A
             Total = 42.50m,
             Category = SpendingCategory.Housing,
             Paid = true,
-            PaidByUserId = Fixture.OwnerId,
             PaidByName = "Spoofed",
         });
         Assert.Equal(HttpStatusCode.Created, expCreateResp.StatusCode);

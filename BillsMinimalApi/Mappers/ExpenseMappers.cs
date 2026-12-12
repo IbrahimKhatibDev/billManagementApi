@@ -12,7 +12,9 @@ public static class ExpenseMapper
     public static ExpenseDto ToDto(
         Expense entity,
         IEnumerable<long>? photoIds = null,
-        string? paidByName = null) => new()
+        string? paidByName = null,
+        List<string>? splitUserIds = null,
+        bool isLockedByFormerMember = false) => new()
     {
         Id = entity.Id,
         Merchant = entity.Merchant,
@@ -23,6 +25,8 @@ public static class ExpenseMapper
         BillId = entity.BillId,
         PaidByUserId = entity.PaidByUserId,
         PaidByName = string.IsNullOrEmpty(entity.PaidByUserId) ? null : paidByName,
+        SplitUserIds = splitUserIds is { Count: > 0 } ? splitUserIds : null,
+        IsLockedByFormerMember = isLockedByFormerMember,
         Version = entity.Version,
         Items = entity.Items
             .OrderBy(i => i.Position)

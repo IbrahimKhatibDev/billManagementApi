@@ -1,6 +1,7 @@
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Spaces;
 using BillsMinimalApi.Spending;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -134,11 +135,23 @@ public static class BankImporter
                 account.SaveLayout(layout);
             }
 
+            var pendingExpenseSplits = new List<PendingExpenseSplits>();
             var outcome = await ApplyAsync(
                 db, ownerId, personalSpaceId, memberSpaceIds, account,
-                request.Rows ?? new List<ImportRowDecision>(), today, ct);
+                request.Rows ?? new List<ImportRowDecision>(), today, pendingExpenseSplits, ct);
 
             await db.SaveChangesAsync(ct);
+
+            if (pendingExpenseSplits.Count > 0)
+            {
+                foreach (var pending in pendingExpenseSplits)
+                {
+                    SplitRules.AddExpenseSplits(db, pending.Expense.Id, pending.UserIds);
+                }
+
+                await db.SaveChangesAsync(ct);
+            }
+
             await transaction.CommitAsync(ct);
 
             return outcome;
@@ -153,6 +166,7 @@ public static class BankImporter
         BankAccount account,
         List<ImportRowDecision> rows,
         DateTime today,
+        List<PendingExpenseSplits> pendingExpenseSplits,
         CancellationToken ct)
     {
         var prints = rows
@@ -227,7 +241,7 @@ public static class BankImporter
 
                 case ImportDecision.PayBill:
                     bankRow.BillId = await PayBillAsync(
-                        db, ownerId, memberSpaceIds, account.Kind, row, claimedBills, ct);
+                        db, ownerId, memberSpaceIds, account.Kind, row, claimedBills, pendingExpenseSplits, ct);
                     bankRow.Outcome = BankRowOutcome.PaidBill;
                     billsPaid++;
                     break;
@@ -327,6 +341,7 @@ public static class BankImporter
         AccountKind kind,
         ImportRowDecision row,
         HashSet<long> claimed,
+        List<PendingExpenseSplits> pendingExpenseSplits,
         CancellationToken ct)
     {
         var bill = await db.Bills
@@ -352,7 +367,11 @@ public static class BankImporter
         }
 
         bill.Version++;
-        await BillSpending.ReconcileAsync(db, bill, Day(row.Date), ct);
+        var pending = await BillSpending.ReconcileAsync(db, bill, Day(row.Date), ct);
+        if (pending is { } p)
+        {
+            pendingExpenseSplits.Add(p);
+        }
 
         return bill.Id;
     }
