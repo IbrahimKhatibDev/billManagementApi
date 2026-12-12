@@ -6,7 +6,7 @@ namespace BillsMinimalApi.Models;
 /// loads image bytes: nothing reaches <see cref="Bytes"/> except the one route
 /// that serves a photo.
 /// </summary>
-public class ReceiptPhoto : IOwnedRecord
+public class ReceiptPhoto : ISpaceRecord
 {
     public long Id { get; set; }
 
@@ -14,9 +14,10 @@ public class ReceiptPhoto : IOwnedRecord
     /// its photos, at the database.</summary>
     public long ExpenseId { get; set; }
 
-    /// <summary>Stamped from the token and filtered on, exactly as
-    /// <see cref="Expense.OwnerId"/> is.</summary>
-    public string OwnerId { get; set; } = string.Empty;
+    /// <summary>The <see cref="Space"/> this photo belongs to, stamped from
+    /// <c>ICurrentSpace</c> and filtered on, exactly as
+    /// <see cref="Expense.SpaceId"/> is.</summary>
+    public long SpaceId { get; set; }
 
     /// <summary>1 to 4: the order the photos were taken in, top of the receipt
     /// first. Unique within the expense.</summary>

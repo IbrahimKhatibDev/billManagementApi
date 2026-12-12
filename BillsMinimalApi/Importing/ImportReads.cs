@@ -21,6 +21,7 @@ public static class ImportReads
     /// account's saved one or recognise the columns afresh.</param>
     public static async Task<ReadAnswer> ReadAsync(
         AppDbContext db,
+        string ownerId,
         BankAccount account,
         byte[] bytes,
         ImportLayout? given,
@@ -87,7 +88,7 @@ public static class ImportReads
 
         var sorted = file.Rows.Count == 0
             ? new SortedRows(Array.Empty<ImportRowDto>(), 0)
-            : await SortAsync(db, account, file.Rows, cancellationToken);
+            : await SortAsync(db, ownerId, account, file.Rows, cancellationToken);
 
         return new ReadAnswer(
             new ImportReading
@@ -109,10 +110,13 @@ public static class ImportReads
     private static ReadAnswer Refuse(string message) => new(null, message);
 
     /// <summary>Loads what the rows are sorted against: this account's stored
-    /// fingerprints, unpaid bills and unjoined expenses near the file's dates,
-    /// and the history to learn from. The ownership filter scopes every query.</summary>
+    /// fingerprints, unpaid bills and caller-paid unjoined expenses across all
+    /// spaces the caller belongs to, and the caller's learning history. Queries
+    /// across space-scoped tables bypass the single-space filter explicitly and
+    /// scope to the caller's memberships.</summary>
     private static async Task<SortedRows> SortAsync(
         AppDbContext db,
+        string ownerId,
         BankAccount account,
         IReadOnlyList<BankFileRow> rows,
         CancellationToken cancellationToken)
@@ -130,6 +134,22 @@ public static class ImportReads
             .Distinct()
             .ToList();
 
+        var memberSpaces = await db.SpaceMembers
+            .AsNoTracking()
+            .Where(m => m.UserId == ownerId)
+            .Join(
+                db.Spaces.AsNoTracking(),
+                m => m.SpaceId,
+                s => s.Id,
+                (_, s) => new { s.Id, s.Name, s.IsPersonal })
+            .ToListAsync(cancellationToken);
+
+        var memberSpaceIds = memberSpaces.Select(s => s.Id).ToList();
+        var personalSpaceId = memberSpaces.SingleOrDefault(s => s.IsPersonal)?.Id ?? 0;
+        var sharedSpaceNames = memberSpaces
+            .Where(s => !s.IsPersonal)
+            .ToDictionary(s => s.Id, s => s.Name);
+
         var stored = await db.BankRows
             .Where(r => r.AccountId == account.Id && prints.Contains(r.Fingerprint))
             .Select(r => r.Fingerprint)
@@ -138,38 +158,91 @@ public static class ImportReads
         var billsFrom = first.AddDays(-ImportSorting.BillWindowDays);
         var billsTo = last.AddDays(ImportSorting.BillWindowDays);
 
-        var bills = await db.Bills
+        var rawBills = await db.Bills
+            .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(b => !b.Paid && b.DueDate >= billsFrom && b.DueDate <= billsTo)
-            .Select(b => new BillCandidate(b.Id, b.PayeeName, b.DueDate, b.PaymentDue, b.IsCardPayment, b.Version))
+            .Where(b => memberSpaceIds.Contains(b.SpaceId)
+                && !b.Paid
+                && b.DueDate >= billsFrom
+                && b.DueDate <= billsTo)
+            .Select(b => new { b.Id, b.SpaceId, b.PayeeName, b.DueDate, b.PaymentDue, b.IsCardPayment, b.Version })
             .ToListAsync(cancellationToken);
+
+        var bills = rawBills
+            .Select(b => new BillCandidate(
+                b.Id,
+                b.PayeeName,
+                b.DueDate,
+                b.PaymentDue,
+                b.IsCardPayment,
+                b.Version,
+                sharedSpaceNames.GetValueOrDefault(b.SpaceId)))
+            .ToList();
 
         var expensesFrom = first.AddDays(-ImportSorting.ExpenseDaysBefore);
         var expensesTo = last.AddDays(ImportSorting.ExpenseDaysAfter);
 
-        // Not one a bank row already added or joined, nor one made by a bill a
-        // bank row paid.
-        var expenses = await db.Expenses
+        // Caller-paid expenses across all spaces the caller belongs to, not one
+        // a bank row already added or joined, nor one made by a bill a bank row paid.
+        var rawExpenses = await db.Expenses
+            .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(e => e.Date >= expensesFrom && e.Date <= expensesTo
-                && !db.BankRows.Any(r => r.ExpenseId == e.Id || (e.BillId != null && r.BillId == e.BillId)))
-            .Select(e => new ExpenseCandidate(
-                e.Id, e.Merchant, e.Date, e.Total, e.Paid, e.BillId, e.Bill != null && e.Bill.ChargedToCard, e.Version))
+            .Where(e => memberSpaceIds.Contains(e.SpaceId)
+                && e.PaidByUserId == ownerId
+                && e.Date >= expensesFrom
+                && e.Date <= expensesTo
+                && !db.BankRows.Any(r => r.OwnerId == ownerId
+                    && (r.ExpenseId == e.Id || (e.BillId != null && r.BillId == e.BillId))))
+            .Select(e => new
+            {
+                e.Id,
+                e.SpaceId,
+                e.Merchant,
+                e.Date,
+                e.Total,
+                e.Paid,
+                e.BillId,
+                BillChargedToCard = e.Bill != null && e.Bill.ChargedToCard,
+                e.Version,
+            })
             .ToListAsync(cancellationToken);
 
-        // Newest first, so the newest teaches.
+        var expenses = rawExpenses
+            .Select(e => new ExpenseCandidate(
+                e.Id,
+                e.Merchant,
+                e.Date,
+                e.Total,
+                e.Paid,
+                e.BillId,
+                e.BillChargedToCard,
+                e.Version,
+                sharedSpaceNames.GetValueOrDefault(e.SpaceId)))
+            .ToList();
+
+        // Newest first, so the newest teaches. IgnoreQueryFilters lets a row
+        // whose expense was later moved into a shared space still teach while
+        // the caller remains a member of that space.
         var added = await db.BankRows
+            .IgnoreQueryFilters()
             .AsNoTracking()
-            .Where(r => r.Outcome == BankRowOutcome.Added && r.Expense != null && keys.Contains(r.Key))
+            .Where(r => r.OwnerId == ownerId
+                && r.Outcome == BankRowOutcome.Added
+                && r.Expense != null
+                && memberSpaceIds.Contains(r.Expense.SpaceId)
+                && keys.Contains(r.Key))
             .OrderByDescending(r => r.Id)
             .Select(r => new AddedHistory(r.Key, r.Expense!.Merchant, r.Expense.Category))
             .ToListAsync(cancellationToken);
 
-        // Every expense's name and category, newest first. Two short columns
-        // of a personal ledger; the key is computed in .NET, so it cannot be
-        // filtered on in SQL.
+        // Caller's Personal expenses plus caller-paid shared expenses, newest
+        // first. Two short columns; the key is computed in .NET, so it cannot
+        // be filtered on in SQL.
         var recorded = await db.Expenses
+            .IgnoreQueryFilters()
             .AsNoTracking()
+            .Where(e => e.SpaceId == personalSpaceId
+                || (memberSpaceIds.Contains(e.SpaceId) && e.PaidByUserId == ownerId))
             .OrderByDescending(e => e.Date)
             .ThenByDescending(e => e.Id)
             .Select(e => new ExpenseHistory(e.Merchant, e.Category))

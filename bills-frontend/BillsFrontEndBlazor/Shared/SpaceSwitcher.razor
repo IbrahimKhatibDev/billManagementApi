@@ -1,0 +1,353 @@
+@inject SpaceState SpaceState
+@inject SpaceService SpaceService
+@inject ToastService Toasts
+@inject IJSRuntime JS
+@implements IDisposable
+
+@if (!SheetOnly)
+{
+    <button type="button"
+            class="space-trigger @(Compact ? "is-compact" : null) @(Railed ? "is-railed" : null)"
+            title="@TriggerTitle"
+            aria-label="@TriggerTitle"
+            aria-haspopup="dialog"
+            @onclick="HandleTriggerClickAsync">
+        <i class="ph @(SpaceState.IsPersonal ? "ph-user" : "ph-users") space-trigger-icon" aria-hidden="true"></i>
+        <span class="space-trigger-name">@ActiveName</span>
+        <i class="ph ph-caret-down space-trigger-caret" aria-hidden="true"></i>
+    </button>
+}
+
+@if (IsSheetVisible)
+{
+    <div class="modal fade show d-block" tabindex="-1" role="dialog" aria-modal="true" aria-label="Spaces"
+         style="background-color: var(--scrim);" @onclick="CloseAsync">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down space-dialog"
+             @onclick:stopPropagation="true">
+            <div class="modal-content">
+
+                <div class="modal-header">
+                    <h5 class="modal-title">Spaces</h5>
+                    <button type="button" class="btn-close" aria-label="Close"
+                            disabled="@_busy" @onclick="CloseAsync"></button>
+                </div>
+
+                <div class="modal-body">
+                    @if (!SpaceState.Loaded && SpaceState.Spaces.Count == 0)
+                    {
+                        <div class="space-empty">
+                            @if (SpaceState.IsLoading || _retrying)
+                            {
+                                <p class="mb-0 text-body-secondary" role="status">
+                                    <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+                                    Loading spaces…
+                                </p>
+                            }
+                            else
+                            {
+                                <p class="mb-2 text-body-secondary">Could not load your spaces.</p>
+                                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="RetryLoadAsync">
+                                    Try again
+                                </button>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="space-list" role="list">
+                            @foreach (var space in SpaceState.Spaces)
+                            {
+                                var isActive = SpaceState.ActiveSpaceId == space.Id;
+                                var memberLabel = space.Members.Count == 1
+                                    ? "1 member"
+                                    : $"{space.Members.Count} members";
+
+                                <button type="button"
+                                        role="listitem"
+                                        class="space-option @(isActive ? "is-active" : null)"
+                                        aria-current="@(isActive ? "true" : null)"
+                                        disabled="@_busy"
+                                        @onclick="() => SelectSpaceAsync(space.Id)">
+                                    <i class="ph @(space.IsPersonal ? "ph-user" : "ph-users") space-option-icon"
+                                       aria-hidden="true"></i>
+                                    <span class="space-option-name">@space.Name</span>
+                                    @if (!space.IsPersonal)
+                                    {
+                                        <span class="space-count" aria-label="@memberLabel" title="@memberLabel">
+                                            @space.Members.Count
+                                        </span>
+                                    }
+                                    @if (isActive)
+                                    {
+                                        <i class="ph ph-check space-option-check" aria-hidden="true"></i>
+                                    }
+                                </button>
+                            }
+                        </div>
+
+                        <div class="space-actions">
+                            @if (!SpaceState.IsPersonal && SpaceState.Active is not null)
+                            {
+                                <button type="button" class="space-action" disabled="@_busy"
+                                        @onclick="HandleManageAsync">
+                                    <i class="ph ph-gear" aria-hidden="true"></i>
+                                    <span>Manage space</span>
+                                </button>
+                            }
+
+                            @if (!_creating)
+                            {
+                                <button type="button" class="space-action space-action-new" disabled="@_busy"
+                                        @onclick="StartCreate">
+                                    <i class="ph ph-plus" aria-hidden="true"></i>
+                                    <span>New space</span>
+                                </button>
+                            }
+                            else
+                            {
+                                <form class="space-create-panel" @onsubmit="CreateSpaceAsync">
+                                    <label class="form-label" for="new-space-name">New space name</label>
+                                    <input id="new-space-name"
+                                           class="form-control"
+                                           type="text"
+                                           autocomplete="off"
+                                           maxlength="@SpaceLimits.MaxNameLength"
+                                           placeholder="Home, Cottage, Banff trip…"
+                                           disabled="@_busy"
+                                           @bind="_newName" />
+
+                                    @if (_createError is not null)
+                                    {
+                                        <p class="space-error mb-0" role="alert">@_createError</p>
+                                    }
+
+                                    <div class="space-create-buttons">
+                                        <button type="button" class="btn btn-secondary" disabled="@_busy"
+                                                @onclick="CancelCreate">
+                                            Cancel
+                                        </button>
+                                        <button type="submit" class="btn btn-primary" disabled="@_busy">
+                                            @if (_busy)
+                                            {
+                                                <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                                            }
+                                            Create
+                                        </button>
+                                    </div>
+                                </form>
+                            }
+                        </div>
+                    }
+                </div>
+
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>Compact trigger styling for the mobile top bar.</summary>
+    [Parameter]
+    public bool Compact { get; set; }
+
+    /// <summary>Desktop sidebar icon-rail mode: icon and tooltip only.</summary>
+    [Parameter]
+    public bool Railed { get; set; }
+
+    /// <summary>Renders only the modal sheet (mounted at MainLayout root so
+    /// sidebar overflow and stacking contexts cannot clip it).</summary>
+    [Parameter]
+    public bool SheetOnly { get; set; }
+
+    /// <summary>Controlled open state when <see cref="SheetOnly"/> is true.</summary>
+    [Parameter]
+    public bool Open { get; set; }
+
+    /// <summary>When set on a trigger instance, clicking delegates opening to
+    /// the layout-hosted sheet.</summary>
+    [Parameter]
+    public EventCallback OnOpen { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    [Parameter]
+    public EventCallback OnManageSpace { get; set; }
+
+    [Parameter]
+    public EventCallback OnSelected { get; set; }
+
+    private bool _localOpen;
+    private bool _creating;
+    private bool _busy;
+    private bool _retrying;
+    private string _newName = string.Empty;
+    private string? _createError;
+    private bool _wasOpen;
+
+    private bool IsSheetVisible => SheetOnly ? Open : _localOpen;
+
+    private string ActiveName => SpaceState.Active?.Name ?? "Personal";
+
+    private string TriggerTitle => $"Space: {ActiveName} (switch space)";
+
+    protected override void OnInitialized()
+    {
+        SpaceState.OnChanged += HandleStateChanged;
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (SheetOnly && Open && !_wasOpen)
+        {
+            ResetSheetState();
+        }
+
+        _wasOpen = Open;
+    }
+
+    private void HandleStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task HandleTriggerClickAsync()
+    {
+        if (OnOpen.HasDelegate)
+        {
+            await OnOpen.InvokeAsync();
+            return;
+        }
+
+        ResetSheetState();
+        _localOpen = true;
+        if (!SpaceState.Loaded)
+        {
+            await RetryLoadAsync();
+        }
+    }
+
+    private void ResetSheetState()
+    {
+        _creating = false;
+        _newName = string.Empty;
+        _createError = null;
+    }
+
+    private async Task RetryLoadAsync()
+    {
+        _retrying = true;
+        StateHasChanged();
+
+        try
+        {
+            await SpaceState.EnsureLoadedAsync(JS);
+        }
+        finally
+        {
+            _retrying = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task SelectSpaceAsync(long spaceId)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await SpaceState.SelectAsync(spaceId, JS);
+            await OnSelected.InvokeAsync();
+            await CloseCoreAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task HandleManageAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        await CloseAsync();
+        await OnManageSpace.InvokeAsync();
+    }
+
+    private void StartCreate()
+    {
+        _creating = true;
+        _newName = string.Empty;
+        _createError = null;
+    }
+
+    private void CancelCreate()
+    {
+        _creating = false;
+        _newName = string.Empty;
+        _createError = null;
+    }
+
+    private async Task CreateSpaceAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        var trimmed = _newName.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > SpaceLimits.MaxNameLength)
+        {
+            _createError = SpaceMessages.BadName;
+            return;
+        }
+
+        _busy = true;
+        _createError = null;
+
+        try
+        {
+            var result = await SpaceService.CreateSpaceAsync(trimmed);
+            if (!result.Success || result.Value is null)
+            {
+                _createError = result.ToMessage("Could not create the space. Is the API running?");
+                return;
+            }
+
+            await SpaceState.RefreshAsync(JS);
+            await SpaceState.SelectAsync(result.Value.Id, JS);
+            Toasts.ShowSuccess($"Created {result.Value.Name}");
+            await OnSelected.InvokeAsync();
+            await CloseCoreAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private Task CloseAsync() => _busy ? Task.CompletedTask : CloseCoreAsync();
+
+    private async Task CloseCoreAsync()
+    {
+        ResetSheetState();
+
+        if (SheetOnly)
+        {
+            await OnClose.InvokeAsync();
+        }
+        else
+        {
+            _localOpen = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        SpaceState.OnChanged -= HandleStateChanged;
+    }
+}

@@ -1,6 +1,7 @@
 using BillsMinimalApi.Endpoints;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Serilog;
+using Serilog.Core;
 using Serilog.Events;
 using Serilog.Formatting.Compact;
 using Serilog.Templates;
@@ -45,6 +46,7 @@ public static class LoggingSetup
             .ReadFrom.Configuration(context.Configuration)
             .ReadFrom.Services(services)
             .Enrich.FromLogContext()
+            .Enrich.With<SanitizeRequestPathEnricher>()
             .WriteTo.Console(
                 formatter: context.HostingEnvironment.IsDevelopment()
                     ? DevelopmentConsole
@@ -69,6 +71,35 @@ public static class LoggingSetup
     private static readonly ExpressionTemplate DevelopmentConsole = new(
         "[{@t:HH:mm:ss} {@l:u3}] {#if CorrelationId is not null}{CorrelationId} {#end}{@m}\n{@x}");
 
+    private const string InvitePathPrefix = InviteEndpoints.Route + "/";
+
+    /// <summary>
+    /// Replaces the raw single-use invite token segment in
+    /// <c>/restapi/invites/&lt;token&gt;</c> (and <c>.../join</c>) with
+    /// <c>{token}</c> so raw invite tokens never reach console or JSON logs.
+    /// All other paths are returned unchanged.
+    /// </summary>
+    public static string SanitizeRequestPath(string path)
+    {
+        if (string.IsNullOrEmpty(path)
+            || !path.StartsWith(InvitePathPrefix, StringComparison.OrdinalIgnoreCase)
+            || path.Length == InvitePathPrefix.Length)
+        {
+            return path;
+        }
+
+        var rest = path.AsSpan(InvitePathPrefix.Length);
+        var delimiterIndex = rest.IndexOfAny('/', '?');
+        if (delimiterIndex == 0)
+        {
+            return path;
+        }
+
+        var suffix = delimiterIndex < 0 ? ReadOnlySpan<char>.Empty : rest[delimiterIndex..];
+
+        return string.Concat(InvitePathPrefix, "{token}", suffix);
+    }
+
     /// <summary>
     /// One line per request — method, path, status, elapsed — replacing the
     /// several the framework emits per request at Information.
@@ -77,6 +108,14 @@ public static class LoggingSetup
         app.UseSerilogRequestLogging(options =>
         {
             options.GetLevel = GetLevel;
+
+            options.GetMessageTemplateProperties = (http, requestPath, elapsedMs, statusCode) =>
+            [
+                new LogEventProperty("RequestMethod", new ScalarValue(http.Request.Method)),
+                new LogEventProperty("RequestPath", new ScalarValue(SanitizeRequestPath(requestPath))),
+                new LogEventProperty("StatusCode", new ScalarValue(statusCode)),
+                new LogEventProperty("Elapsed", new ScalarValue(elapsedMs)),
+            ];
 
             options.EnrichDiagnosticContext = (diagnostic, http) =>
             {
@@ -92,6 +131,27 @@ public static class LoggingSetup
                 }
             };
         });
+
+    /// <summary>
+    /// Also sanitizes <c>RequestPath</c> when ASP.NET Core's hosting log scope
+    /// attaches it via <c>FromLogContext</c> to application log events emitted
+    /// during an invite request (such as "Invite accepted").
+    /// </summary>
+    private sealed class SanitizeRequestPathEnricher : ILogEventEnricher
+    {
+        public void Enrich(LogEvent logEvent, ILogEventPropertyFactory propertyFactory)
+        {
+            if (logEvent.Properties.TryGetValue("RequestPath", out var property)
+                && property is ScalarValue { Value: string path })
+            {
+                var sanitized = SanitizeRequestPath(path);
+                if (!string.Equals(sanitized, path, StringComparison.Ordinal))
+                {
+                    logEvent.AddOrUpdateProperty(propertyFactory.CreateProperty("RequestPath", sanitized));
+                }
+            }
+        }
+    }
 
     /// <summary>
     /// Demotes the health probes and promotes failures.

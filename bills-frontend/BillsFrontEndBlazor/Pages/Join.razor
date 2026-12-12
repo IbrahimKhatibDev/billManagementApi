@@ -1,0 +1,229 @@
+@page "/join/{Token}"
+@attribute [Authorize]
+@inject SpaceService SpaceService
+@inject SpaceState SpaceState
+@inject ToastService Toasts
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Join space — Bills Manager</PageTitle>
+
+<div class="join-shell">
+    <div class="join-card">
+        @if (_loading)
+        {
+            <div class="join-status" role="status">
+                <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+                Checking invite link…
+            </div>
+        }
+        else if (_invalid)
+        {
+            <div class="join-icon is-muted">
+                <i class="ph ph-link-break" aria-hidden="true"></i>
+            </div>
+            <h1 class="join-title">Invite unavailable</h1>
+            <p class="join-copy">@SpaceMessages.InvalidInvite</p>
+            <div class="join-actions">
+                <button type="button" class="btn btn-secondary" @onclick="GoHome">
+                    Go home
+                </button>
+            </div>
+        }
+        else if (_loadError is not null)
+        {
+            <div class="join-icon is-muted">
+                <i class="ph ph-warning" aria-hidden="true"></i>
+            </div>
+            <h1 class="join-title">Could not check invite</h1>
+            <p class="join-copy">@_loadError</p>
+            <div class="join-actions">
+                <button type="button" class="btn btn-primary" @onclick="ReloadAsync">
+                    Try again
+                </button>
+                <button type="button" class="btn btn-secondary" @onclick="GoHome">
+                    Go home
+                </button>
+            </div>
+        }
+        else if (_preview is { AlreadyMember: true } existing)
+        {
+            <div class="join-icon">
+                <i class="ph ph-users" aria-hidden="true"></i>
+            </div>
+            <h1 class="join-title">@existing.SpaceName</h1>
+            <p class="join-copy">
+                You're already in <strong>@existing.SpaceName</strong>.
+            </p>
+            <div class="join-actions">
+                <button type="button" class="btn btn-primary" disabled="@_busy"
+                        @onclick="() => GoToSpaceAsync(existing.SpaceId)">
+                    @if (_busy)
+                    {
+                        <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                    }
+                    Go to space
+                </button>
+            </div>
+        }
+        else if (_preview is { } invite)
+        {
+            <div class="join-icon">
+                <i class="ph ph-users" aria-hidden="true"></i>
+            </div>
+            <h1 class="join-title">Join @invite.SpaceName</h1>
+            <p class="join-copy">
+                Join <strong>@invite.SpaceName</strong>? You'll see its bills and spending, and costs can be split with you.
+            </p>
+            <p class="join-meta">
+                @(invite.MemberCount == 1 ? "1 member" : $"{invite.MemberCount} members")
+            </p>
+
+            @if (_joinError is not null)
+            {
+                <div class="alert alert-danger py-2 px-3 mb-3" role="alert">
+                    @_joinError
+                </div>
+            }
+
+            <div class="join-actions">
+                <button type="button" class="btn btn-primary" disabled="@_busy" @onclick="JoinAsync">
+                    @if (_busy)
+                    {
+                        <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                    }
+                    Join
+                </button>
+                <button type="button" class="btn btn-secondary" disabled="@_busy" @onclick="GoHome">
+                    Cancel
+                </button>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter]
+    public string Token { get; set; } = string.Empty;
+
+    private string? _loadedToken;
+    private bool _loading = true;
+    private bool _invalid;
+    private bool _busy;
+    private string? _loadError;
+    private string? _joinError;
+    private InvitePreviewDto? _preview;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (string.Equals(_loadedToken, Token, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        await LoadPreviewAsync();
+    }
+
+    private Task ReloadAsync() => LoadPreviewAsync();
+
+    private async Task LoadPreviewAsync()
+    {
+        _loadedToken = Token;
+        _loading = true;
+        _invalid = false;
+        _loadError = null;
+        _joinError = null;
+        _preview = null;
+
+        if (string.IsNullOrWhiteSpace(Token))
+        {
+            _invalid = true;
+            _loading = false;
+            return;
+        }
+
+        var result = await SpaceService.PreviewInviteAsync(Token);
+        _loading = false;
+
+        if (result.Success && result.Value is not null)
+        {
+            _preview = result.Value;
+            return;
+        }
+
+        if (result.IsNotFound)
+        {
+            _invalid = true;
+            return;
+        }
+
+        _loadError = result.ToMessage("Could not reach the bills API. Is it running?");
+    }
+
+    private async Task JoinAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _joinError = null;
+
+        try
+        {
+            var result = await SpaceService.JoinInviteAsync(Token);
+
+            if (result.Success && result.Value is { } joined)
+            {
+                await SpaceState.RefreshAsync(JS);
+                await SpaceState.SelectAsync(joined.SpaceId, JS);
+                Toasts.ShowSuccess(joined.AlreadyMember
+                    ? $"Switched to {joined.SpaceName}"
+                    : $"Joined {joined.SpaceName}");
+                Nav.NavigateTo("/");
+                return;
+            }
+
+            if (result.IsNotFound)
+            {
+                _preview = null;
+                _invalid = true;
+                return;
+            }
+
+            _joinError = result.ToMessage("Could not join the space. Try again.");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task GoToSpaceAsync(long spaceId)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await SpaceState.EnsureLoadedAsync(JS);
+            if (!SpaceState.Spaces.Any(s => s.Id == spaceId))
+            {
+                await SpaceState.RefreshAsync(JS);
+            }
+
+            await SpaceState.SelectAsync(spaceId, JS);
+            Nav.NavigateTo("/");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void GoHome() => Nav.NavigateTo("/");
+}

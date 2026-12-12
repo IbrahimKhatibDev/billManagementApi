@@ -7,7 +7,7 @@ namespace BillsMinimalApi.Mappers;
 
 public static class BillMapper
 {
-    public static BillDto ToDto(Bill entity) => new()
+    public static BillDto ToDto(Bill entity, string? paidByName = null) => new()
     {
         Id = entity.Id,
         PayeeName = entity.PayeeName,
@@ -18,6 +18,8 @@ public static class BillMapper
         IsCardPayment = entity.IsCardPayment,
         ChargedToCard = entity.ChargedToCard,
         Repeat = ToRepeat(entity.Series),
+        PaidByUserId = entity.PaidByUserId,
+        PaidByName = entity.PaidByUserId is null ? null : paidByName,
         Version = entity.Version
     };
 

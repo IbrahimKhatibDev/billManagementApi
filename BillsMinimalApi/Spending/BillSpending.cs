@@ -43,12 +43,19 @@ public static class BillSpending
     /// </param>
     public static Expense NewExpense(Bill bill, DateTime date)
     {
+        if (string.IsNullOrEmpty(bill.PaidByUserId))
+        {
+            throw new InvalidOperationException(
+                "Cannot create an expense for a bill with no PaidByUserId.");
+        }
+
         var expense = new Expense
         {
             // The navigation, not BillId: a bill created already paid has no id
             // yet, and EF fills the key in when both are saved.
             Bill = bill,
-            OwnerId = bill.OwnerId,
+            SpaceId = bill.SpaceId,
+            PaidByUserId = bill.PaidByUserId,
             Date = date,
 
             // On a card, it is spending on credit until the card is paid.
@@ -70,6 +77,16 @@ public static class BillSpending
         expense.Merchant = bill.PayeeName;
         expense.Total = bill.PaymentDue;
         expense.Category = bill.Category;
+
+        if (bill.SpaceId > 0)
+        {
+            expense.SpaceId = bill.SpaceId;
+        }
+
+        if (!string.IsNullOrEmpty(bill.PaidByUserId))
+        {
+            expense.PaidByUserId = bill.PaidByUserId;
+        }
     }
 
     /// <summary>
@@ -86,9 +103,13 @@ public static class BillSpending
         CancellationToken cancellationToken = default)
     {
         // A bill that has never been saved cannot have an expense yet.
+        // IgnoreQueryFilters lets cross-space operations (bank import, multi-space
+        // catch-up, space moves) find the bill's existing expense by unique BillId.
         var existing = bill.Id == 0
             ? null
-            : await db.Expenses.SingleOrDefaultAsync(e => e.BillId == bill.Id, cancellationToken);
+            : await db.Expenses
+                .IgnoreQueryFilters()
+                .SingleOrDefaultAsync(e => e.BillId == bill.Id, cancellationToken);
 
         switch (Decide(bill, existing is not null))
         {

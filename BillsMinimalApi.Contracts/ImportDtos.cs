@@ -80,6 +80,9 @@ public sealed class ImportRowDto
 
     /// <summary>The version of that expense or bill when read.</summary>
     public int? MatchVersion { get; set; }
+
+    /// <summary>The shared space a matched bill or expense lives in, or null for Personal.</summary>
+    public string? SpaceName { get; set; }
 }
 
 /// <summary>What <c>POST /restapi/imports/read</c> answers. Nothing is stored

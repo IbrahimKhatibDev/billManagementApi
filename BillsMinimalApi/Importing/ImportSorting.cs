@@ -4,11 +4,20 @@ using BillsMinimalApi.Contracts;
 namespace BillsMinimalApi.Importing;
 
 /// <summary>An unpaid bill a row could pay.</summary>
-public sealed record BillCandidate(long Id, string Payee, DateTime DueDate, decimal Amount, bool IsCardPayment, int Version);
+/// <param name="SpaceName">The shared space the bill lives in, or null for Personal.</param>
+public sealed record BillCandidate(
+    long Id,
+    string Payee,
+    DateTime DueDate,
+    decimal Amount,
+    bool IsCardPayment,
+    int Version,
+    string? SpaceName = null);
 
 /// <summary>An expense no bank row points at yet, which a row could join.</summary>
 /// <param name="BillChargedToCard">The expense was made by paying a bill, and
 /// that bill is already charged to a card.</param>
+/// <param name="SpaceName">The shared space the expense lives in, or null for Personal.</param>
 public sealed record ExpenseCandidate(
     long Id,
     string Merchant,
@@ -17,7 +26,8 @@ public sealed record ExpenseCandidate(
     bool Paid,
     long? BillId,
     bool BillChargedToCard,
-    int Version);
+    int Version,
+    string? SpaceName = null);
 
 /// <summary>What a row's key has taught: a store name (only from a row an
 /// import added) and a category.</summary>
@@ -250,7 +260,10 @@ public static class ImportSorting
         dto.Decision = ImportDecision.PayBill;
         dto.BillId = bill.Id;
         dto.MatchVersion = bill.Version;
-        dto.Reason = string.Create(CultureInfo.InvariantCulture, $"pays {bill.Payee} (due {bill.DueDate:MMM d})")
+        dto.SpaceName = bill.SpaceName;
+
+        var payee = bill.SpaceName is { Length: > 0 } spaceName ? $"{bill.Payee} · {spaceName}" : bill.Payee;
+        dto.Reason = string.Create(CultureInfo.InvariantCulture, $"pays {payee} (due {bill.DueDate:MMM d})")
             + (kind == AccountKind.CreditCard && !bill.IsCardPayment ? " · charged to a card" : string.Empty);
 
         return true;
@@ -284,6 +297,7 @@ public static class ImportSorting
         dto.Decision = ImportDecision.Join;
         dto.ExpenseId = expense.Id;
         dto.MatchVersion = expense.Version;
+        dto.SpaceName = expense.SpaceName;
         dto.Reason = JoinReason(kind, expense);
 
         return true;
@@ -294,7 +308,9 @@ public static class ImportSorting
     /// the card.</summary>
     private static string JoinReason(AccountKind kind, ExpenseCandidate expense)
     {
-        var reason = $"joined to {expense.Merchant}";
+        var reason = expense.SpaceName is { Length: > 0 } spaceName
+            ? $"joined to {expense.Merchant} · {spaceName}"
+            : $"joined to {expense.Merchant}";
 
         if (kind != AccountKind.CreditCard || !expense.Paid)
         {

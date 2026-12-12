@@ -52,7 +52,7 @@
                     <CategoryPicker Value="@bill.Category"
                                     Label="@($"category for {bill.PayeeName}")"
                                     Disabled="@BusyIds.Contains(bill.Id)"
-                                    OffersCardPayment="true"
+                                    OffersCardPayment="@OffersCardPayment"
                                     IsCardPayment="@bill.IsCardPayment"
                                     Changed="@(choice => OnFieldEdited.InvokeAsync(
                                         new BillEdit(bill, b =>
@@ -196,6 +196,11 @@
     /// other.</summary>
     [Parameter]
     public long? ArmedId { get; set; }
+
+    /// <summary>Whether the inline category picker offers "Credit card payment".
+    /// Personal space only.</summary>
+    [Parameter]
+    public bool OffersCardPayment { get; set; } = true;
 
     [Parameter]
     public EventCallback<Bill> OnToggleSelected { get; set; }

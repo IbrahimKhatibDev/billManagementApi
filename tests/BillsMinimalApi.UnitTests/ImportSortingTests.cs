@@ -15,13 +15,15 @@ public sealed class ImportSortingTests
     private static BankFileRow Row(decimal amount, string description, DateTime? date = null, int line = 2, int occurrence = 1) =>
         new(line, date ?? D(12, 10), amount, description, occurrence);
 
-    private static BillCandidate Bill(long id, string payee, DateTime due, decimal amount = 85m, bool isCardPayment = false, int version = 1) =>
-        new(id, payee, due, amount, isCardPayment, version);
+    private static BillCandidate Bill(
+        long id, string payee, DateTime due, decimal amount = 85m, bool isCardPayment = false, int version = 1,
+        string? spaceName = null) =>
+        new(id, payee, due, amount, isCardPayment, version, spaceName);
 
     private static ExpenseCandidate Expense(
         long id, string merchant, DateTime date, decimal total = 4.35m, bool paid = true,
-        long? billId = null, bool billChargedToCard = false, int version = 1) =>
-        new(id, merchant, date, total, paid, billId, billChargedToCard, version);
+        long? billId = null, bool billChargedToCard = false, int version = 1, string? spaceName = null) =>
+        new(id, merchant, date, total, paid, billId, billChargedToCard, version, spaceName);
 
     private static SortedRows Sort(
         AccountKind kind,
@@ -478,5 +480,65 @@ public sealed class ImportSortingTests
             new[] { new ExpenseHistory("12345", SpendingCategory.Dining) });
 
         Assert.Empty(learned);
+    }
+
+    [Fact]
+    public void Shared_space_join_and_pay_bill_reasons_include_space_name_while_Personal_omits_it()
+    {
+        var personalJoin = One(
+            AccountKind.Chequing,
+            Row(4.35m, "TIM HORTONS"),
+            expenses: new[] { Expense(1, "Tim Hortons", D(12, 10)) });
+
+        Assert.Null(personalJoin.SpaceName);
+        Assert.Equal("joined to Tim Hortons", personalJoin.Reason);
+
+        var sharedJoin = One(
+            AccountKind.Chequing,
+            Row(4.35m, "TIM HORTONS"),
+            expenses: new[] { Expense(2, "Tim Hortons", D(12, 10), spaceName: "Home") });
+
+        Assert.Equal("Home", sharedJoin.SpaceName);
+        Assert.Equal("joined to Tim Hortons · Home", sharedJoin.Reason);
+
+        var sharedCardPending = One(
+            AccountKind.CreditCard,
+            Row(4.35m, "TIM HORTONS"),
+            expenses: new[] { Expense(3, "Tim Hortons", D(12, 10), paid: true, spaceName: "Home") });
+
+        Assert.Equal("Home", sharedCardPending.SpaceName);
+        Assert.Equal("joined to Tim Hortons · Home · becomes pending", sharedCardPending.Reason);
+
+        var sharedCardBill = One(
+            AccountKind.CreditCard,
+            Row(85m, "ROGERS"),
+            expenses: new[] { Expense(4, "Rogers", D(12, 10), total: 85m, paid: true, billId: 9, billChargedToCard: false, spaceName: "Home") });
+
+        Assert.Equal("Home", sharedCardBill.SpaceName);
+        Assert.Equal("joined to Rogers · Home · bill becomes charged to a card", sharedCardBill.Reason);
+
+        var personalPayBill = One(
+            AccountKind.Chequing,
+            Row(85m, "BILL PAYMENT ROGERS"),
+            bills: new[] { Bill(5, "Rogers", D(12, 14), amount: 85m) });
+
+        Assert.Null(personalPayBill.SpaceName);
+        Assert.Equal("pays Rogers (due Dec 14)", personalPayBill.Reason);
+
+        var sharedPayBill = One(
+            AccountKind.Chequing,
+            Row(120m, "BILL PAYMENT HYDRO"),
+            bills: new[] { Bill(6, "Hydro", D(12, 14), amount: 120m, spaceName: "Home") });
+
+        Assert.Equal("Home", sharedPayBill.SpaceName);
+        Assert.Equal("pays Hydro · Home (due Dec 14)", sharedPayBill.Reason);
+
+        var sharedCardPayBill = One(
+            AccountKind.CreditCard,
+            Row(16.99m, "NETFLIX.COM"),
+            bills: new[] { Bill(7, "Netflix", D(12, 14), amount: 16.99m, spaceName: "Cottage") });
+
+        Assert.Equal("Cottage", sharedCardPayBill.SpaceName);
+        Assert.Equal("pays Netflix · Cottage (due Dec 14) · charged to a card", sharedCardPayBill.Reason);
     }
 }

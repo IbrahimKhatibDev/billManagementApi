@@ -13,10 +13,12 @@ under a fixed set of categories. A bill you mark paid is recorded as spending
 too, and a purchase put on a credit card counts as pending until the card is
 paid off.
 
-Accounts are per-user: you sign in, and every bill you see, edit or export is
-one of yours. That is enforced by an EF Core global query filter rather than by
-a `WHERE OwnerId = ...` remembered at each call site — see
-[Authentication](./BillsMinimalApi/README.md#authentication).
+Every account starts with a **Personal** space and can create or join named
+**shared spaces** to pool bills and spending with other people. Bills,
+repeating series, expenses and receipt photos are scoped to the active space
+(`X-Space-Id`) by an EF Core global query filter rather than by a `WHERE`
+remembered at each call site — while bank accounts and CSV imports stay
+per-user. See [Authentication & spaces](./BillsMinimalApi/README.md#authentication).
 
 **Sign in with `demo@billsapp.dev` / `Demo12345`.** The account is seeded on
 first boot and owns the 25 generated bills and about 30 generated purchases —
@@ -69,17 +71,17 @@ with the same type the server parses it into.
 
 ## The UI
 
-The Blazor app: four pages behind a sidebar that collapses to an icon rail —
-and, in front of all four, a sign-in page. Every page's header carries a Refresh
-button and a Light/Dark switch. The Overview and Reports print the date they are
-reasoning from underneath the title, because every figure on those two pages is
-cut from it; the Bills list has no such date to print, so it says what the
-grouping is instead. Reports carries one control more than the other three, an
-Export CSV link.
+The Blazor app: four pages behind a sidebar that collapses to an icon rail
+with a space switcher — and, in front of all four, a sign-in page. Every page's
+header carries a Refresh button and a Light/Dark switch. The Overview and Reports
+print the date they are reasoning from underneath the title, because every
+figure on those two pages is cut from it; the Bills list has no such date to
+print, so it says what the grouping is instead. Reports carries one control more
+than the other three, an Export CSV link.
 
 | Page | Route | What it does |
 |---|---|---|
-| Sign in | `/Account/Login` | Email and password, or register a new account — the only pages an anonymous visitor can reach |
+| Sign in | `/Account/Login` | Email and password, or register a new account (with an optional display name) — the only pages an anonymous visitor can reach |
 | Overview | `/` | What you owe, said in a sentence; how late it is; a cash-flow timeline; and the late bills in a list you can clear from |
 | Bills | `/bills` | Every bill, grouped by when it falls due, edited in place |
 | Spending | `/spending` | Everything spent, a month at a time: what it came to, what is still pending on credit, where it went by category, and every purchase with its items — searchable by store or item across every month |
@@ -129,6 +131,9 @@ payee, amount and category, so a rent increase is one edit. A bill that **pays i
 marked paid on its due date, with its spending dated that day; one you pay yourself shows up
 unpaid as before. **Charged to a card** keeps a bill's spending pending until you pay the card.
 Stopping a series removes the bills it made ahead of time and keeps the rest.
+For non-repeating bills (when you belong to more than one space and the bill is
+not a credit card payment), the ↻ sheet also lets you move the bill to another
+space.
 
 <img src="docs/screenshots/repeat-sheet-phone.png" width="300" alt="The repeat sheet on a phone: Repeats every month, Pays itself ticked, and the date of the next bill">
 
@@ -168,27 +173,30 @@ A bill you mark paid records an expense of its own, dated the day you paid it,
 and the page shows it as "from bill". It follows the bill's later edits, and it
 can only be removed or changed by changing the bill — except its date, which you
 can move when paying late put it in the wrong month, and which later bill edits
-leave alone. A bill ticked as a credit
-card payment records nothing, because the purchases it pays for are already in
-the ledger.
+leave alone. In your Personal space, a bill ticked as a credit card payment
+records nothing, because the purchases it pays for are already in the ledger;
+that choice is hidden in shared spaces because cards are personal. Standalone
+expenses can also be moved to another space from the edit form.
 
 Pending means a purchase that is still on a card. It counts in the month's
 total all the same, because the money is spent. The Pending figure covers every
 month, since what you still owe on your cards does not reset on the 1st.
 
-**Import** brings a month in from your bank's CSV export — RBC, TD, Scotiabank,
+**Import** (in your Personal space) brings a month in from your bank's CSV export — RBC, TD, Scotiabank,
 BMO, CIBC and others that export a CSV. Pick the account it came from (add your
 chequing account and each card once), choose the file, and the first time an
 account's file has a new shape you confirm its columns: which is the date, the
 description and the amount, and which way round the dates are. After that, files
 with the same header go straight to a preview in three groups:
 
-- **New** — purchases to add, with a store name and a category you can change
-  where they sit. A name you correct is remembered for that store next time, and
-  a store you have recorded before lends its category.
+- **New** — purchases to add into your Personal space, with a store name and a
+  category you can change where they sit. A name you correct is remembered for
+  that store next time, and a store you have recorded before lends its category.
 - **Already recorded** — a charge you already entered is joined to its bank row
   rather than added twice, and a row that pays one of your unpaid bills marks
-  the bill paid.
+  the bill paid. Matches reach across all of your shared spaces as well as
+  Personal (recognising expenses you paid and unpaid bills, labelled with the
+  shared space name).
 - **Left out** — pay and other money in on chequing, transfers, card payments and cash
   withdrawals. Tick one to add it after all.
 
@@ -210,15 +218,36 @@ switcher, the figures and the category ranking are hidden.
 ![The reports page: four headline figures, the typical bill, paid rate by month, and a ranked payee breakdown](docs/screenshots/reports.png)
 
 Reports also exports the current range as CSV. The download is served by the
-Blazor app itself at `/reports/bills.csv?range=<slug>`, which re-applies the same
-window the page is showing, so an export can never cover a different set of bills
-than what you were looking at.
+Blazor app itself at `/reports/bills.csv?range=<slug>` (plus `&spaceId=<id>`
+when a space is selected), which re-applies the same window the page is showing,
+so an export can never cover a different set of bills than what you were looking
+at.
 
-There is no JavaScript of our own anywhere in the Blazor UI — no charting library,
-no JS interop, no npm. The charts are hand-rolled inline SVG whose geometry is
-computed in `BillsMinimalApi.Contracts` and unit tested away from the renderer;
-the modals, toasts, counting animation and CSV download are component state, CSS
-and plain HTML.
+There is no charting library or npm anywhere in the Blazor UI. The charts are
+hand-rolled inline SVG whose geometry is computed in `BillsMinimalApi.Contracts`
+and unit tested away from the renderer; the modals, toasts, counting animation
+and CSV download are component state, CSS and plain HTML (with two small
+browser helpers for theme pre-paint and space selection/clipboard).
+
+### Shared spaces
+
+<img src="docs/screenshots/shared-spaces-phone.png" width="300" alt="The space switcher sheet on a phone: Personal, the Home shared space with 2 members, Manage space, and New space">
+
+Every account begins with a **Personal** space and can create named **shared
+spaces** from the space switcher in the phone top bar or desktop sidebar. The
+selected space is remembered in the browser across reloads, and **Manage
+space** lets members rename it, view who is in it, generate **single-use 7-day
+invite links** (`/join/{token}`), cancel open links, or leave (warning the last
+member before deleting the space and its bills and expenses).
+
+Each user also has a display name — optional at registration and editable from
+the sidebar account button, defaulting from the email address — so everyone in a
+shared space sees who paid what. Non-repeating bills and standalone expenses
+(along with their receipt photos) can be moved between Personal and shared
+spaces; once paid in a shared space, only the person who paid can move an item
+out. Bank accounts and CSV imports stay personal, while reading a statement
+still matches unpaid bills and caller-paid expenses across every space you
+belong to.
 
 ### On a phone
 
@@ -330,26 +359,31 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-1196 tests in two projects, split by what they need to run:
+1,263 tests in two projects, split by what they need to run:
 
-**408 integration tests** covering the full API surface — CRUD, optimistic
+**446 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
 report aggregates, the expense routes, receipt photos and their four-photo cap, reading a receipt through a stand-in for the model, the per-user read limit, changing the date of an expense a bill
 recorded, the rules that turn a paid bill into spending, the backfill that does the same for bills paid before the ledger
-existed, bank accounts and importing a bank file — reading, sorting, joining, paying bills, refunds, overlaps
-and two imports at once — the health probes, the correlation-ID header, CORS, the rate limiter
-and the account lockout, and the auth rules: registration and login, 401
-without a token, and one user getting **404** rather than 403 on another user's
-bill for GET, PUT and DELETE alike. 403 would confirm the bill exists, which is a
-thing user B should not be able to learn.
+existed, shared spaces, single-use 7-day invites and atomic joins, moving
+non-repeating bills and expenses between spaces, bank accounts and importing a
+bank file — reading, sorting (including cross-space matches), joining, paying
+bills, refunds, overlaps and two imports at once — the health probes, the
+correlation-ID header, CORS, the rate limiter and the account lockout, and the
+auth rules: registration, login and `/auth/me` display names, 401 without a token,
+and one user getting **404** rather than 403 on another user's or non-member
+space's bill or expense for GET, PUT and DELETE alike. 403 would confirm the row
+or space exists, which is a thing user B should not be able to learn.
 
-**788 unit tests** over the arithmetic underneath it: the report date presets,
+**817 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
 ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, the request sent to the model, reading bank CSV files — encodings, separators, dates, money, columns and
-the sample exports of five banks — and the rules that sort their rows, and the geometry behind every chart — bar heights,
+the sample exports of five banks — the rules that sort their rows (including
+cross-space labels), space contracts and display-name normalization, invite
+token hashing, invite-path log redaction, and the geometry behind every chart — bar heights,
 the timeline's "now" marker, which month labels survive a crowded axis. These
 are the parts an integration test cannot see, and the parts that fail silently:
 a bar drawn past its baseline looks like a rendering quirk rather than a bug.

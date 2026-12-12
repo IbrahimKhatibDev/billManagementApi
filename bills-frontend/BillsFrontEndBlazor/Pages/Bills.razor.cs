@@ -53,6 +53,9 @@ namespace BillsFrontEndBlazor.Pages
         [Inject]
         public ToastService Toasts { get; set; } = default!;
 
+        [Inject]
+        public SpaceState SpaceState { get; set; } = default!;
+
         /// <summary>Set by the Overview's create link, which points at
         /// <c>bills?new=true</c>.</summary>
         [Parameter]
@@ -147,6 +150,8 @@ namespace BillsFrontEndBlazor.Pages
         /// put the page back to what you already stopped asking for.
         /// </summary>
         private int _loadGeneration;
+        private int _spaceGeneration;
+        private bool _disposed;
 
         /// <summary>Cancels the pending debounce when another key is pressed.</summary>
         private CancellationTokenSource? _searchCts;
@@ -547,6 +552,7 @@ namespace BillsFrontEndBlazor.Pages
         protected override async Task OnInitializedAsync()
         {
             BillEventService.OnBillsChanged += OnBillsChanged;
+            SpaceState.OnSpaceChanged += OnSpaceChangedAsync;
 
             // Here rather than in OnParametersSet: this runs exactly once per
             // component instance, so a deep link cannot re-apply its filter — or
@@ -579,10 +585,41 @@ namespace BillsFrontEndBlazor.Pages
 
         public void Dispose()
         {
+            _disposed = true;
             BillEventService.OnBillsChanged -= OnBillsChanged;
+            SpaceState.OnSpaceChanged -= OnSpaceChangedAsync;
 
             _searchCts?.Cancel();
             _searchCts?.Dispose();
+        }
+
+        private Task OnSpaceChangedAsync()
+        {
+            if (_disposed)
+            {
+                return Task.CompletedTask;
+            }
+
+            return InvokeAsync(async () =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _searchCts?.Cancel();
+                _searchText = string.Empty;
+                _selectedIds.Clear();
+                _armedPaidId = null;
+                _isCreating = false;
+                _repeatTarget = null;
+                _deleteTarget = null;
+                _isConfirmingBulkDelete = false;
+                _isSaving = false;
+                _spaceGeneration++;
+
+                await LoadBillsAsync();
+            });
         }
 
         private void OnBillsChanged()
@@ -890,6 +927,11 @@ namespace BillsFrontEndBlazor.Pages
 
             try
             {
+                if (!SpaceState.IsPersonal)
+                {
+                    _formBill.IsCardPayment = false;
+                }
+
                 // A schedule starts a series with the bill, in the same write.
                 _formBill.Repeat = _formRepeat is { } schedule
                     ? new BillRepeat { Unit = schedule.Unit, Every = schedule.Every, PaysItself = _formPaysItself }
@@ -983,11 +1025,11 @@ namespace BillsFrontEndBlazor.Pages
         }
 
         /// <summary>
-        /// Saves the repeat sheet in up to two writes: the card flag through the
-        /// bill's own PUT, then the schedule through PUT /{id}/repeat — one is
-        /// the bill's and the other its series'. A first write that landed stays
-        /// if the second is refused, and the toast says why. Either way the sheet
-        /// closes and the list reloads, so nothing on screen is stale.
+        /// Saves the bill options sheet in up to two writes: the bill's own PUT
+        /// (card flag and/or space move), then the schedule through PUT
+        /// /{id}/repeat — one is the bill's and the other its series'. A move
+        /// is non-repeating only, so it returns after the PUT. Either way the
+        /// sheet closes and the list reloads, so nothing on screen is stale.
         /// </summary>
         private async Task SaveRepeatAsync(RepeatChoice choice)
         {
@@ -1000,7 +1042,14 @@ namespace BillsFrontEndBlazor.Pages
 
             try
             {
-                if (choice.ChargedToCard != bill.ChargedToCard)
+                var movingSpace = choice.TargetSpaceId is { } targetId
+                    && targetId != SpaceState.ActiveSpaceId
+                    ? SpaceState.Spaces.FirstOrDefault(s => s.Id == targetId)
+                    : null;
+
+                var needsPut = choice.ChargedToCard != bill.ChargedToCard || movingSpace is not null;
+
+                if (needsPut)
                 {
                     // The list's own bill is what gets sent, so a refused write
                     // puts the flag back: the reload below cannot be relied on
@@ -1008,13 +1057,21 @@ namespace BillsFrontEndBlazor.Pages
                     // the next inline edit of the row would save the flag.
                     var chargedToCard = bill.ChargedToCard;
                     bill.ChargedToCard = choice.ChargedToCard;
+                    bill.TargetSpaceId = movingSpace?.Id;
 
-                    var flagged = await BillService.UpdateBillAsync(bill);
+                    var updated = await BillService.UpdateBillAsync(bill);
+                    bill.TargetSpaceId = null;
 
-                    if (!flagged.Success)
+                    if (!updated.Success)
                     {
                         bill.ChargedToCard = chargedToCard;
-                        Toasts.ShowError(flagged.ToMessage("update"));
+                        Toasts.ShowError(updated.ToMessage("update"));
+                        return;
+                    }
+
+                    if (movingSpace is not null)
+                    {
+                        Toasts.ShowSuccess($"Moved to {movingSpace.Name}");
                         return;
                     }
                 }

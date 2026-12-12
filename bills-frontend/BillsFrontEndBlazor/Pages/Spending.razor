@@ -35,7 +35,7 @@
     @* A scanned receipt whose expense was saved but whose photos were not
        stored. The photos are still in memory here, so Try again sends only
        them — the expense exists once, whatever happens. *@
-    @foreach (var pending in _pendingUploads)
+    @foreach (var pending in VisiblePendingUploads)
     {
         <div @key="pending" class="upload-notice" role="alert">
             <Icon Name="warning" Size="18" />
@@ -66,10 +66,13 @@
                        OnChange="OnScanFilesChosenAsync" />
         </label>
 
-        <button type="button" class="add" @onclick="OpenImport">
-            <Icon Name="bank" Size="16" Class="me-1" />
-            Import
-        </button>
+        @if (SpaceState.IsPersonal)
+        {
+            <button type="button" class="add" @onclick="OpenImport">
+                <Icon Name="bank" Size="16" Class="me-1" />
+                Import
+            </button>
+        }
 
         <button type="button" class="add" @onclick="OpenNew">
             <Icon Name="plus" Size="16" Class="me-1" />
@@ -227,7 +230,7 @@
 
 @* Rendered only while open, so each Import starts at the account picker.
    Outside .spending for the reason the other dialogs are. *@
-@if (_isImporting)
+@if (_isImporting && SpaceState.IsPersonal)
 {
     <ImportSheet OnImported="@OnImportedAsync" OnClose="@CloseImport" />
 }

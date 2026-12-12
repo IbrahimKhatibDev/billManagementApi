@@ -10,12 +10,23 @@ namespace BillsMinimalApi.Data;
 public class AppDbContext : IdentityDbContext<AppUser>
 {
     private readonly ICurrentUser _currentUser;
+    private readonly ICurrentSpace _currentSpace;
 
-    public AppDbContext(DbContextOptions<AppDbContext> options, ICurrentUser currentUser)
+    public AppDbContext(
+        DbContextOptions<AppDbContext> options,
+        ICurrentUser currentUser,
+        ICurrentSpace currentSpace)
         : base(options)
     {
         _currentUser = currentUser;
+        _currentSpace = currentSpace;
     }
+
+    public DbSet<Space> Spaces => Set<Space>();
+
+    public DbSet<SpaceMember> SpaceMembers => Set<SpaceMember>();
+
+    public DbSet<SpaceInvite> SpaceInvites => Set<SpaceInvite>();
 
     public DbSet<Bill> Bills => Set<Bill>();
 
@@ -52,6 +63,103 @@ public class AppDbContext : IdentityDbContext<AppUser>
         // override already existed for something else.
         base.OnModelCreating(modelBuilder);
 
+        modelBuilder.Entity<AppUser>()
+            .Property(u => u.DisplayName)
+            .IsRequired()
+            .HasMaxLength(SpaceLimits.MaxDisplayNameLength);
+
+        var space = modelBuilder.Entity<Space>();
+
+        space.Property(s => s.Name)
+            .IsRequired()
+            .HasMaxLength(SpaceLimits.MaxNameLength);
+
+        space.Property(s => s.PersonalOwnerId)
+            .HasMaxLength(450);
+
+        space.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(s => s.PersonalOwnerId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        space.HasIndex(s => s.PersonalOwnerId)
+            .IsUnique()
+            .HasFilter("\"PersonalOwnerId\" IS NOT NULL");
+
+        space.Property(s => s.Version)
+            .IsConcurrencyToken();
+
+        space.Property(s => s.CreateTime)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        space.Property(s => s.UpdateTime).HasConversion(NullableUtcConverter);
+
+        var member = modelBuilder.Entity<SpaceMember>();
+
+        member.HasKey(m => new { m.SpaceId, m.UserId });
+
+        member.Property(m => m.UserId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        member.HasOne<Space>()
+            .WithMany()
+            .HasForeignKey(m => m.SpaceId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        member.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(m => m.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        member.Property(m => m.JoinedAt)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        var invite = modelBuilder.Entity<SpaceInvite>();
+
+        invite.HasOne<Space>()
+            .WithMany()
+            .HasForeignKey(i => i.SpaceId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        invite.Property(i => i.TokenHash)
+            .IsRequired()
+            .HasMaxLength(64)
+            .IsFixedLength();
+
+        invite.HasIndex(i => i.TokenHash)
+            .IsUnique();
+
+        invite.Property(i => i.CreatedByUserId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        invite.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(i => i.CreatedByUserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        invite.Property(i => i.UsedByUserId)
+            .HasMaxLength(450);
+
+        invite.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(i => i.UsedByUserId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        invite.Property(i => i.CreateTime)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        invite.Property(i => i.ExpiresAt)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        invite.Property(i => i.UsedAt).HasConversion(NullableUtcConverter);
+        invite.Property(i => i.CancelledAt).HasConversion(NullableUtcConverter);
+
         var bill = modelBuilder.Entity<Bill>();
 
         bill.Property(b => b.PaymentDue)
@@ -67,52 +175,44 @@ public class AppDbContext : IdentityDbContext<AppUser>
         bill.Property(b => b.CreateTime)
             .IsRequired();
 
-        // 450 is Identity's own key length — the ceiling that lets a string key
-        // be indexed under the row-size limits of the providers Identity
-        // supports. Matching it keeps the foreign key's types identical on both
-        // sides.
-        bill.Property(b => b.OwnerId)
-            .IsRequired()
-            .HasMaxLength(450);
-
-        // No navigation property in either direction: nothing in this app ever
-        // loads a user through a bill or a bill through a user, and an unused
-        // Bill.Owner is one more thing a careless Include could drag over the
-        // wire. The relationship exists for the constraint and the cascade.
-        bill.HasOne<AppUser>()
+        bill.HasOne<Space>()
             .WithMany()
-            .HasForeignKey(b => b.OwnerId)
+            .HasForeignKey(b => b.SpaceId)
             .OnDelete(DeleteBehavior.Cascade);
 
-        // OwnerId leads because every query has an equality predicate on it —
+        bill.Property(b => b.PaidByUserId)
+            .HasMaxLength(450);
+
+        bill.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(b => b.PaidByUserId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // SpaceId leads because every query has an equality predicate on it —
         // the global filter below guarantees that — so it is the most selective
         // column available and the only one always present. Paid next because
         // every status filter tests it, then DueDate, which serves both the
         // from/to window and the ORDER BY once the first two are narrowed.
-        // "Overdue for this user" — OwnerId = x AND Paid = false AND DueDate <
+        // "Overdue for this space" — SpaceId = x AND Paid = false AND DueDate <
         // today — is then equality, equality, range: exactly the shape a
         // composite index handles well.
-        bill.HasIndex(b => new { b.OwnerId, b.Paid, b.DueDate });
+        bill.HasIndex(b => new { b.SpaceId, b.Paid, b.DueDate });
 
-        // OWNERSHIP
+        // SPACE SCOPING
         //
-        // The one line that makes "user A cannot see user B's bills" a property
-        // of the model rather than something every endpoint has to remember. EF
-        // appends it to every query against Bills — including the ones inside
-        // CountAsync, the GroupBy in BillSummaryBuilder, and the FindAsync in
-        // the id routes — so a new endpoint is scoped before it is written.
+        // The one line that makes "space A cannot see space B's bills" a
+        // property of the model rather than something every endpoint has to
+        // remember. EF appends it to every query against Bills — including
+        // CountAsync, the GroupBy in BillSummaryBuilder, and FindAsync in the
+        // id routes — so a new endpoint is scoped before it is written.
         //
         // Evaluated per query, not once at startup: the expression closes over
         // the injected service, and EF re-reads the property each time it
-        // compiles the query's parameters. Capturing _currentUser.Id into a
-        // field here would freeze the first request's user into the model.
+        // compiles the query's parameters.
         //
-        // An anonymous request leaves Id null, and OwnerId is non-nullable, so
-        // the comparison matches nothing. Failing closed is the point: the
-        // fallback authorization policy should have rejected the request long
-        // before it reached here, and if it ever does not, the answer is an
-        // empty set rather than everybody's data.
-        bill.HasQueryFilter(b => b.OwnerId == _currentUser.Id);
+        // When no space has been resolved, Id is 0 (no Space row has Id 0), so
+        // the comparison fails closed and matches nothing.
+        bill.HasQueryFilter(b => b.SpaceId == _currentSpace.Id);
 
         bill.Property(b => b.DueDate).HasConversion(UtcConverter);
         bill.Property(b => b.CreateTime).HasConversion(UtcConverter);
@@ -142,15 +242,19 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
         var series = modelBuilder.Entity<BillSeries>();
 
-        series.Property(s => s.OwnerId)
-            .IsRequired()
+        // The constraint and the cascade, with no navigation — as for Bill.
+        series.HasOne<Space>()
+            .WithMany()
+            .HasForeignKey(s => s.SpaceId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        series.Property(s => s.PaidByUserId)
             .HasMaxLength(450);
 
-        // The constraint and the cascade, with no navigation — as for Bill.
         series.HasOne<AppUser>()
             .WithMany()
-            .HasForeignKey(s => s.OwnerId)
-            .OnDelete(DeleteBehavior.Cascade);
+            .HasForeignKey(s => s.PaidByUserId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         // The name, not the number, as for categories.
         series.Property(s => s.Unit)
@@ -168,8 +272,8 @@ public class AppDbContext : IdentityDbContext<AppUser>
         series.Property(s => s.LastDueDate).HasConversion(UtcConverter);
         series.Property(s => s.AutoPaidThrough).HasConversion(UtcConverter);
 
-        // Catch-up's first question on every read: "any series of mine not stopped?"
-        series.HasIndex(s => new { s.OwnerId, s.Stopped });
+        // Catch-up's first question on every read: "any series in this space not stopped?"
+        series.HasIndex(s => new { s.SpaceId, s.Stopped });
 
         series.ToTable(table =>
         {
@@ -179,8 +283,8 @@ public class AppDbContext : IdentityDbContext<AppUser>
             table.HasCheckConstraint("CK_BillSeries_AnchorDay", "\"AnchorDay\" BETWEEN 1 AND 31");
         });
 
-        // The same fail-closed ownership rule as Bills — see the comment there.
-        series.HasQueryFilter(s => s.OwnerId == _currentUser.Id);
+        // The same fail-closed space rule as Bills — see the comment there.
+        series.HasQueryFilter(s => s.SpaceId == _currentSpace.Id);
 
         var expense = modelBuilder.Entity<Expense>();
 
@@ -201,16 +305,21 @@ public class AppDbContext : IdentityDbContext<AppUser>
         expense.Property(e => e.CreateTime)
             .IsRequired();
 
-        expense.Property(e => e.OwnerId)
+        // Same constraint-and-cascade relationship Bill has, for the same reason:
+        // the constraint, not a navigation anybody loads.
+        expense.HasOne<Space>()
+            .WithMany()
+            .HasForeignKey(e => e.SpaceId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        expense.Property(e => e.PaidByUserId)
             .IsRequired()
             .HasMaxLength(450);
 
-        // Same constraint-and-cascade relationship Bill has, for the same reason:
-        // the constraint, not a navigation anybody loads.
         expense.HasOne<AppUser>()
             .WithMany()
-            .HasForeignKey(e => e.OwnerId)
-            .OnDelete(DeleteBehavior.Cascade);
+            .HasForeignKey(e => e.PaidByUserId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         // Deleting a bill deletes the spending it recorded — at the database, so
         // it holds however the bill is deleted.
@@ -224,11 +333,11 @@ public class AppDbContext : IdentityDbContext<AppUser>
         expense.HasIndex(e => e.BillId)
             .IsUnique();
 
-        // Every list and summary query is "this user, this month".
-        expense.HasIndex(e => new { e.OwnerId, e.Date });
+        // Every list and summary query is "this space, this month".
+        expense.HasIndex(e => new { e.SpaceId, e.Date });
 
-        // The same fail-closed ownership rule as Bills — see the comment there.
-        expense.HasQueryFilter(e => e.OwnerId == _currentUser.Id);
+        // The same fail-closed space rule as Bills — see the comment there.
+        expense.HasQueryFilter(e => e.SpaceId == _currentSpace.Id);
 
         expense.Property(e => e.Date).HasConversion(UtcConverter);
         expense.Property(e => e.CreateTime).HasConversion(UtcConverter);
@@ -250,10 +359,6 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
         var photo = modelBuilder.Entity<ReceiptPhoto>();
 
-        photo.Property(p => p.OwnerId)
-            .IsRequired()
-            .HasMaxLength(450);
-
         photo.Property(p => p.ContentType)
             .IsRequired()
             .HasMaxLength(32);
@@ -267,9 +372,9 @@ public class AppDbContext : IdentityDbContext<AppUser>
             .HasConversion(UtcConverter);
 
         // The constraint and the cascade, with no navigation — as for Expense.
-        photo.HasOne<AppUser>()
+        photo.HasOne<Space>()
             .WithMany()
-            .HasForeignKey(p => p.OwnerId)
+            .HasForeignKey(p => p.SpaceId)
             .OnDelete(DeleteBehavior.Cascade);
 
         // No navigation here either, and that is the point of the separate
@@ -289,8 +394,8 @@ public class AppDbContext : IdentityDbContext<AppUser>
         photo.ToTable(table => table.HasCheckConstraint(
             "CK_ReceiptPhotos_Position", "\"Position\" BETWEEN 1 AND 4"));
 
-        // The same fail-closed ownership rule as Bills — see the comment there.
-        photo.HasQueryFilter(p => p.OwnerId == _currentUser.Id);
+        // The same fail-closed space rule as Bills — see the comment there.
+        photo.HasQueryFilter(p => p.SpaceId == _currentSpace.Id);
 
         var account = modelBuilder.Entity<BankAccount>();
 
@@ -419,10 +524,7 @@ public class AppDbContext : IdentityDbContext<AppUser>
     {
         var now = DateTime.UtcNow;
 
-        // IOwnedRecord rather than Bill: expenses, series and receipt photos carry the
-        // same server-owned columns and need exactly the same rules, and one
-        // loop is one rule. The rows that can be edited are IAuditedRecord as
-        // well, and get a version and an update time on top.
+        // IOwnedRecord covers personal-only tables (BankAccount, BankRow).
         foreach (var entry in ChangeTracker.Entries<IOwnedRecord>())
         {
             var audited = entry.Entity as IAuditedRecord;
@@ -438,12 +540,6 @@ public class AppDbContext : IdentityDbContext<AppUser>
                     audited.Version = 1;
                 }
 
-                // Ownership comes from the token, not the request body. The
-                // seeder runs with no current user and assigns OwnerId itself,
-                // which is why this assigns rather than overwrites
-                // unconditionally — but a row with neither is a bug worth
-                // failing on rather than a row the query filter would then hide
-                // from everybody, including whoever created it.
                 if (_currentUser.Id is { } ownerId)
                 {
                     entry.Entity.OwnerId = ownerId;
@@ -467,6 +563,60 @@ public class AppDbContext : IdentityDbContext<AppUser>
                 // typed as the interface, and EF resolves the property on the
                 // real entity type either way.
                 entry.Property(nameof(IOwnedRecord.OwnerId)).IsModified = false;
+            }
+        }
+
+        // ISpaceRecord covers space-scoped tables (Bill, BillSeries, Expense,
+        // ReceiptPhoto). Unlike IOwnedRecord.OwnerId, SpaceId is NOT marked
+        // immutable on Modified so items can be explicitly moved between spaces.
+        foreach (var entry in ChangeTracker.Entries<ISpaceRecord>())
+        {
+            var audited = entry.Entity as ISpaceAuditedRecord;
+
+            if (entry.State == EntityState.Added)
+            {
+                entry.Entity.CreateTime = now;
+
+                if (audited is not null)
+                {
+                    audited.Version = 1;
+                }
+
+                if (entry.Entity.SpaceId == 0 && _currentSpace.Id > 0)
+                {
+                    entry.Entity.SpaceId = _currentSpace.Id;
+                }
+
+                if (entry.Entity.SpaceId <= 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot insert a {entry.Entity.GetType().Name} with no SpaceId: there is no "
+                        + "resolved space on this request and none was assigned explicitly.");
+                }
+            }
+            else if (entry.State == EntityState.Modified && audited is not null)
+            {
+                audited.UpdateTime = now;
+            }
+        }
+
+        foreach (var entry in ChangeTracker.Entries<Space>())
+        {
+            if (entry.State == EntityState.Added)
+            {
+                if (entry.Entity.CreateTime == default)
+                {
+                    entry.Entity.CreateTime = now;
+                }
+
+                if (entry.Entity.Version == 0)
+                {
+                    entry.Entity.Version = 1;
+                }
+            }
+            else if (entry.State == EntityState.Modified)
+            {
+                entry.Entity.UpdateTime = now;
             }
         }
     }

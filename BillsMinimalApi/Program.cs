@@ -228,6 +228,8 @@ builder.Services.AddIdentityCore<AppUser>(options =>
 // it — a singleton here would capture one request's user for the process.
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUser, HttpContextCurrentUser>();
+builder.Services.AddScoped<MutableCurrentSpace>();
+builder.Services.AddScoped<ICurrentSpace>(sp => sp.GetRequiredService<MutableCurrentSpace>());
 
 // Add DbContext.
 // EnableRetryOnFailure matters here beyond the usual transient-fault case: under
@@ -287,10 +289,13 @@ app.UseRateLimiter();
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<SpaceResolutionMiddleware>();
 
 // Register endpoints
 app.MapHealthEndpoints();
 app.MapAuthEndpoints();
+app.MapSpaceEndpoints();
+app.MapInviteEndpoints();
 app.MapBillEndpoints();
 app.MapExpenseEndpoints();
 app.MapReceiptPhotoEndpoints();

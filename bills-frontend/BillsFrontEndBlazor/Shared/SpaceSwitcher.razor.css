@@ -1,0 +1,250 @@
+/* Trigger button — phone-first (390px and 320px), then desktop sidebar. */
+.space-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+    width: 100%;
+    min-width: 0;
+    min-height: 2.5rem;
+    padding: 0 .625rem;
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    background: var(--sunken);
+    color: var(--text);
+    font-size: .875rem;
+    font-weight: 500;
+    line-height: 1.2;
+    text-align: left;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+}
+
+.space-trigger:hover,
+.space-trigger:focus-visible {
+    border-color: var(--accent);
+    color: var(--text);
+}
+
+.space-trigger-icon {
+    flex: 0 0 auto;
+    font-size: 1.05rem;
+    color: var(--accent-text);
+}
+
+.space-trigger-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.space-trigger-caret {
+    flex: 0 0 auto;
+    font-size: .85rem;
+    color: var(--muted);
+}
+
+/* Mobile top-bar variant: sits beside the hamburger button and truncates
+   cleanly down to 320px without overflowing the header. */
+.space-trigger.is-compact {
+    width: auto;
+    max-width: 100%;
+    flex: 0 1 auto;
+    padding: 0 .5rem;
+    background: transparent;
+    border-color: transparent;
+    font-size: .9375rem;
+    font-weight: 600;
+}
+
+.space-trigger.is-compact:hover,
+.space-trigger.is-compact:focus-visible {
+    background: var(--sunken);
+    border-color: var(--border);
+}
+
+.space-trigger.is-compact .space-trigger-name {
+    flex: 0 1 auto;
+}
+
+@media (min-width: 641px) {
+    .space-trigger.is-railed {
+        justify-content: center;
+        padding: 0;
+    }
+
+    .space-trigger.is-railed .space-trigger-name,
+    .space-trigger.is-railed .space-trigger-caret {
+        display: none;
+    }
+}
+
+/* Switcher modal / sheet */
+.space-dialog {
+    max-width: 24rem;
+}
+
+.space-empty {
+    padding: .75rem 0;
+    text-align: center;
+}
+
+.space-list {
+    display: flex;
+    flex-direction: column;
+    gap: .25rem;
+}
+
+.space-option {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: .5rem .75rem;
+    border: var(--border-width) solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    transition: background-color .15s ease, color .15s ease;
+}
+
+.space-option:hover,
+.space-option:focus-visible {
+    background: var(--sunken);
+}
+
+.space-option.is-active {
+    background: var(--sunken);
+    color: var(--accent-text);
+}
+
+.space-option.is-active::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: .5rem;
+    bottom: .5rem;
+    width: 2px;
+    border-radius: 0 2px 2px 0;
+    background: var(--accent);
+}
+
+.space-option-icon {
+    flex: 0 0 1.25rem;
+    font-size: 1.1rem;
+    text-align: center;
+    color: var(--muted);
+}
+
+.space-option.is-active .space-option-icon {
+    color: var(--accent-text);
+}
+
+.space-option-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+
+.space-count {
+    flex: 0 0 auto;
+    min-width: 1.5rem;
+    padding: .1rem .45rem;
+    border: var(--border-width) solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: .75rem;
+    font-weight: 500;
+    text-align: center;
+}
+
+.space-option-check {
+    flex: 0 0 auto;
+    font-size: 1rem;
+    color: var(--accent-text);
+}
+
+.space-actions {
+    display: flex;
+    flex-direction: column;
+    gap: .375rem;
+    margin-top: .875rem;
+    padding-top: .875rem;
+    border-top: var(--border-width) solid var(--border);
+}
+
+.space-action {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: .5rem .75rem;
+    border: var(--border-width) solid transparent;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text);
+    font-weight: 500;
+    text-align: left;
+    transition: background-color .15s ease, color .15s ease;
+}
+
+.space-action i {
+    flex: 0 0 1.25rem;
+    font-size: 1.1rem;
+    text-align: center;
+    color: var(--muted);
+}
+
+.space-action:hover,
+.space-action:focus-visible {
+    background: var(--sunken);
+}
+
+.space-action-new {
+    color: var(--accent-text);
+}
+
+.space-action-new i {
+    color: var(--accent-text);
+}
+
+.space-create-panel {
+    display: flex;
+    flex-direction: column;
+    gap: .625rem;
+    padding: .875rem;
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    background: var(--sunken);
+}
+
+.space-create-panel .form-label {
+    margin-bottom: 0;
+    font-size: .875rem;
+    font-weight: 500;
+}
+
+.space-error {
+    color: var(--late);
+    font-size: .8125rem;
+}
+
+.space-create-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: .5rem;
+    margin-top: .25rem;
+}
+
+.space-create-buttons .btn {
+    min-height: 2.75rem;
+    min-width: 5.5rem;
+}

@@ -85,7 +85,16 @@ namespace BillsMinimalApi.Migrations
                 columns: new[] { "OwnerId", "Date" });
 
             // Bills already paid when the ledger arrives are spending too.
-            migrationBuilder.Sql(BillsMinimalApi.Data.ExpenseBackfill.Sql);
+            // Inlined as the pre-spaces snapshot so this historical migration
+            // continues to run against the OwnerId schema before AddSpaces.
+            migrationBuilder.Sql("""
+                INSERT INTO "Expenses" ("OwnerId", "Merchant", "Date", "Total", "Category", "Paid", "BillId", "Version", "CreateTime")
+                SELECT b."OwnerId", b."PayeeName", b."DueDate", b."PaymentDue", b."Category", TRUE, b."Id", 1, now()
+                FROM "Bills" AS b
+                WHERE b."Paid"
+                  AND NOT b."IsCardPayment"
+                  AND NOT EXISTS (SELECT 1 FROM "Expenses" AS e WHERE e."BillId" = b."Id");
+                """);
         }
 
         /// <inheritdoc />

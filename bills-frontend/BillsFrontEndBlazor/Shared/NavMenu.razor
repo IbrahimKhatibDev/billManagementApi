@@ -1,4 +1,6 @@
 @inject NavigationManager Nav
+@inject SpaceState SpaceState
+@implements IDisposable
 
 @* The rail class lives on this element rather than on .page so that everything
    NavMenu.razor.css needs to know is inside NavMenu's own scope — otherwise the
@@ -15,6 +17,10 @@
                 title="@RailToggleLabel" aria-label="@RailToggleLabel">
             <i class="ph @(Railed ? "ph-caret-double-right" : "ph-caret-double-left")"></i>
         </button>
+    </div>
+
+    <div class="nav-space">
+        <SpaceSwitcher Railed="Railed" OnOpen="OnOpenSwitcher" />
     </div>
 
     <nav class="nav-links">
@@ -51,10 +57,16 @@
     <AuthorizeView>
         <Authorized>
             <div class="nav-account">
-                <div class="nav-account-user" title="@context.User.Identity?.Name">
+                @{
+                    var displayName = SpaceState.Me?.DisplayName ?? context.User.Identity?.Name ?? "Account";
+                    var accountLabel = $"{displayName} — Edit display name";
+                }
+                <button type="button" class="nav-account-user" title="@accountLabel"
+                        aria-label="@accountLabel" @onclick="OnEditDisplayName">
                     <i class="ph ph-user-circle"></i>
-                    <span class="nav-label">@context.User.Identity?.Name</span>
-                </div>
+                    <span class="nav-label">@displayName</span>
+                    <i class="ph ph-pencil-simple nav-account-edit" aria-hidden="true"></i>
+                </button>
 
                 @* A button, not an anchor. Blazor's router intercepts same-origin
                    anchor clicks and looks for a matching component route — and
@@ -85,7 +97,25 @@
     [Parameter]
     public EventCallback OnNavigate { get; set; }
 
+    [Parameter]
+    public EventCallback OnOpenSwitcher { get; set; }
+
+    [Parameter]
+    public EventCallback OnEditDisplayName { get; set; }
+
     private string RailToggleLabel => Railed ? "Expand sidebar" : "Collapse sidebar";
 
+    protected override void OnInitialized()
+    {
+        SpaceState.OnChanged += HandleSpaceStateChanged;
+    }
+
+    private void HandleSpaceStateChanged() => _ = InvokeAsync(StateHasChanged);
+
     private Task HandleNavigate() => OnNavigate.InvokeAsync();
+
+    public void Dispose()
+    {
+        SpaceState.OnChanged -= HandleSpaceStateChanged;
+    }
 }

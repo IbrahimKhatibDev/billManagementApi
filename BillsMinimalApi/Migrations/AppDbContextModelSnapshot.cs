@@ -34,6 +34,11 @@ namespace BillsMinimalApi.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("text");
 
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
                     b.Property<string>("Email")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -221,13 +226,12 @@ namespace BillsMinimalApi.Migrations
                     b.Property<bool>("IsCardPayment")
                         .HasColumnType("boolean");
 
-                    b.Property<string>("OwnerId")
-                        .IsRequired()
-                        .HasMaxLength(450)
-                        .HasColumnType("character varying(450)");
-
                     b.Property<bool>("Paid")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("PaidByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
 
                     b.Property<string>("PayeeName")
                         .IsRequired()
@@ -240,6 +244,9 @@ namespace BillsMinimalApi.Migrations
                     b.Property<long?>("SeriesId")
                         .HasColumnType("bigint");
 
+                    b.Property<long>("SpaceId")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime?>("UpdateTime")
                         .HasColumnType("timestamp with time zone");
 
@@ -249,11 +256,13 @@ namespace BillsMinimalApi.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("PaidByUserId");
+
                     b.HasIndex("SeriesId", "DueDate")
                         .IsUnique()
                         .HasDatabaseName("IX_Bills_SeriesId_DueDate");
 
-                    b.HasIndex("OwnerId", "Paid", "DueDate");
+                    b.HasIndex("SpaceId", "Paid", "DueDate");
 
                     b.ToTable("Bills");
                 });
@@ -281,13 +290,15 @@ namespace BillsMinimalApi.Migrations
                     b.Property<DateTime>("LastDueDate")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("OwnerId")
-                        .IsRequired()
+                    b.Property<string>("PaidByUserId")
                         .HasMaxLength(450)
                         .HasColumnType("character varying(450)");
 
                     b.Property<bool>("PaysItself")
                         .HasColumnType("boolean");
+
+                    b.Property<long>("SpaceId")
+                        .HasColumnType("bigint");
 
                     b.Property<bool>("Stopped")
                         .HasColumnType("boolean");
@@ -306,7 +317,9 @@ namespace BillsMinimalApi.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("OwnerId", "Stopped");
+                    b.HasIndex("PaidByUserId");
+
+                    b.HasIndex("SpaceId", "Stopped");
 
                     b.ToTable("BillSeries", t =>
                         {
@@ -343,13 +356,16 @@ namespace BillsMinimalApi.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
-                    b.Property<string>("OwnerId")
+                    b.Property<bool>("Paid")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("PaidByUserId")
                         .IsRequired()
                         .HasMaxLength(450)
                         .HasColumnType("character varying(450)");
 
-                    b.Property<bool>("Paid")
-                        .HasColumnType("boolean");
+                    b.Property<long>("SpaceId")
+                        .HasColumnType("bigint");
 
                     b.Property<decimal>("Total")
                         .HasColumnType("decimal(18,2)");
@@ -366,7 +382,9 @@ namespace BillsMinimalApi.Migrations
                     b.HasIndex("BillId")
                         .IsUnique();
 
-                    b.HasIndex("OwnerId", "Date");
+                    b.HasIndex("PaidByUserId");
+
+                    b.HasIndex("SpaceId", "Date");
 
                     b.ToTable("Expenses");
                 });
@@ -394,17 +412,15 @@ namespace BillsMinimalApi.Migrations
                     b.Property<long>("ExpenseId")
                         .HasColumnType("bigint");
 
-                    b.Property<string>("OwnerId")
-                        .IsRequired()
-                        .HasMaxLength(450)
-                        .HasColumnType("character varying(450)");
-
                     b.Property<int>("Position")
                         .HasColumnType("integer");
 
+                    b.Property<long>("SpaceId")
+                        .HasColumnType("bigint");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("OwnerId");
+                    b.HasIndex("SpaceId");
 
                     b.HasIndex("ExpenseId", "Position")
                         .IsUnique();
@@ -413,6 +429,116 @@ namespace BillsMinimalApi.Migrations
                         {
                             t.HasCheckConstraint("CK_ReceiptPhotos_Position", "\"Position\" BETWEEN 1 AND 4");
                         });
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.Space", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreateTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsPersonal")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<string>("PersonalOwnerId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.Property<DateTime?>("UpdateTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PersonalOwnerId")
+                        .IsUnique()
+                        .HasFilter("\"PersonalOwnerId\" IS NOT NULL");
+
+                    b.ToTable("Spaces");
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.SpaceInvite", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("CreateTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("SpaceId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .IsFixedLength();
+
+                    b.Property<DateTime?>("UsedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UsedByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedByUserId");
+
+                    b.HasIndex("SpaceId");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("UsedByUserId");
+
+                    b.ToTable("SpaceInvites");
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.SpaceMember", b =>
+                {
+                    b.Property<long>("SpaceId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("UserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.Property<DateTime>("JoinedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("SpaceId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("SpaceMembers");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole", b =>
@@ -587,14 +713,19 @@ namespace BillsMinimalApi.Migrations
                 {
                     b.HasOne("BillsMinimalApi.Models.AppUser", null)
                         .WithMany()
-                        .HasForeignKey("OwnerId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .HasForeignKey("PaidByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("BillsMinimalApi.Models.BillSeries", "Series")
                         .WithMany()
                         .HasForeignKey("SeriesId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("BillsMinimalApi.Models.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
 
                     b.Navigation("Series");
                 });
@@ -603,7 +734,12 @@ namespace BillsMinimalApi.Migrations
                 {
                     b.HasOne("BillsMinimalApi.Models.AppUser", null)
                         .WithMany()
-                        .HasForeignKey("OwnerId")
+                        .HasForeignKey("PaidByUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("BillsMinimalApi.Models.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
@@ -617,7 +753,13 @@ namespace BillsMinimalApi.Migrations
 
                     b.HasOne("BillsMinimalApi.Models.AppUser", null)
                         .WithMany()
-                        .HasForeignKey("OwnerId")
+                        .HasForeignKey("PaidByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
@@ -666,9 +808,52 @@ namespace BillsMinimalApi.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("BillsMinimalApi.Models.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.Space", b =>
+                {
                     b.HasOne("BillsMinimalApi.Models.AppUser", null)
                         .WithMany()
-                        .HasForeignKey("OwnerId")
+                        .HasForeignKey("PersonalOwnerId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.SpaceInvite", b =>
+                {
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UsedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.SpaceMember", b =>
+                {
+                    b.HasOne("BillsMinimalApi.Models.Space", null)
+                        .WithMany()
+                        .HasForeignKey("SpaceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

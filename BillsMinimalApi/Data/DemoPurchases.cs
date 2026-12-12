@@ -36,7 +36,7 @@ public static class DemoPurchases
     /// sum of their lines the way real ones do.</summary>
     private const decimal TaxRate = 1.0825m;
 
-    public static List<Expense> Generate(string ownerId, DateTime today, int seed = 20261208)
+    public static List<Expense> Generate(long spaceId, string paidByUserId, DateTime today, int seed = 20261208)
     {
         var random = new Randomizer(seed);
         var end = UtcDateTime.Normalize(today).Date;
@@ -71,7 +71,8 @@ public static class DemoPurchases
 
             purchases.Add(new Expense
             {
-                OwnerId = ownerId,
+                SpaceId = spaceId,
+                PaidByUserId = paidByUserId,
                 Merchant = store.Name,
                 Date = end.AddDays(-random.Int(0, 89)),
                 Total = total,

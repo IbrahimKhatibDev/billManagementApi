@@ -1,4 +1,9 @@
 @inherits LayoutComponentBase
+@inject SpaceState SpaceState
+@inject SpaceService SpaceService
+@inject ToastService Toasts
+@inject IJSRuntime JS
+@implements IDisposable
 
 <PageTitle>Bills Manager</PageTitle>
 
@@ -10,7 +15,11 @@
 <div class="page @(_railed ? "railed" : null) @(_drawerOpen ? "drawer-open" : null)">
 
     <div class="sidebar">
-        <NavMenu Railed="_railed" OnToggleRail="ToggleRail" OnNavigate="CloseDrawer" />
+        <NavMenu Railed="_railed"
+                 OnToggleRail="ToggleRail"
+                 OnNavigate="CloseDrawer"
+                 OnOpenSwitcher="OpenSwitcherAsync"
+                 OnEditDisplayName="OpenDisplayNameModal" />
     </div>
 
     @* Mobile only. Tapping outside a drawer is how everyone expects to close
@@ -27,9 +36,9 @@
                     aria-expanded="@_drawerOpen">
                 <i class="ph ph-list"></i>
             </button>
-            <span class="mobile-bar-brand">
-                <i class="ph ph-receipt me-1"></i> Bills Manager
-            </span>
+            <div class="mobile-bar-space">
+                <SpaceSwitcher Compact="true" OnOpen="OpenSwitcherAsync" />
+            </div>
         </header>
 
         @* No padding class: every page sets its own gutter and max-width, and
@@ -40,6 +49,69 @@
     </main>
 </div>
 
+<SpaceSwitcher SheetOnly="true"
+               Open="_switcherOpen"
+               OnClose="CloseSwitcher"
+               OnManageSpace="OpenManageSpace"
+               OnSelected="CloseDrawer" />
+
+@if (_manageOpen && SpaceState.Active is { IsPersonal: false })
+{
+    <ManageSpaceSheet OnClose="CloseManageSpace" />
+}
+
+@if (_editNameOpen)
+{
+    <div class="modal fade show d-block" tabindex="-1" role="dialog" aria-modal="true"
+         aria-label="Edit display name" style="background-color: var(--scrim);"
+         @onclick="CloseDisplayNameModal">
+        <div class="modal-dialog modal-dialog-centered display-name-dialog"
+             @onclick:stopPropagation="true">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Display name</h5>
+                    <button type="button" class="btn-close" aria-label="Close"
+                            disabled="@_savingName" @onclick="CloseDisplayNameModal"></button>
+                </div>
+
+                <form @onsubmit="SaveDisplayNameAsync">
+                    <div class="modal-body">
+                        <label class="form-label" for="edit-display-name">Display name</label>
+                        <input id="edit-display-name"
+                               class="form-control"
+                               type="text"
+                               autocomplete="name"
+                               maxlength="@SpaceLimits.MaxDisplayNameLength"
+                               placeholder="How others see you in shared spaces"
+                               disabled="@_savingName"
+                               @bind="_displayNameDraft" />
+                        <p class="form-text mb-0">How others see you in shared spaces.</p>
+
+                        @if (_displayNameError is not null)
+                        {
+                            <p class="display-name-error mt-2 mb-0" role="alert">@_displayNameError</p>
+                        }
+                    </div>
+
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" disabled="@_savingName"
+                                @onclick="CloseDisplayNameModal">
+                            Cancel
+                        </button>
+                        <button type="submit" class="btn btn-primary" disabled="@_savingName">
+                            @if (_savingName)
+                            {
+                                <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                            }
+                            Save
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+}
+
 @* One host for every toast the app raises. It lives outside @Body so a toast
    survives navigation between Dashboard and Bills. *@
 <ToastHost />
@@ -47,10 +119,115 @@
 @code {
     private bool _railed;
     private bool _drawerOpen;
+    private bool _switcherOpen;
+    private bool _manageOpen;
+    private bool _editNameOpen;
+    private bool _savingName;
+    private string _displayNameDraft = string.Empty;
+    private string? _displayNameError;
+
+    protected override void OnInitialized()
+    {
+        SpaceState.OnChanged += HandleSpaceStateChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        await SpaceState.EnsureLoadedAsync(JS);
+    }
+
+    private void HandleSpaceStateChanged() => _ = InvokeAsync(StateHasChanged);
 
     private void ToggleRail() => _railed = !_railed;
 
     private void ToggleDrawer() => _drawerOpen = !_drawerOpen;
 
     private void CloseDrawer() => _drawerOpen = false;
+
+    private async Task OpenSwitcherAsync()
+    {
+        _drawerOpen = false;
+        _switcherOpen = true;
+
+        if (!SpaceState.Loaded)
+        {
+            await SpaceState.EnsureLoadedAsync(JS);
+        }
+    }
+
+    private void CloseSwitcher() => _switcherOpen = false;
+
+    private void OpenManageSpace()
+    {
+        _drawerOpen = false;
+        _switcherOpen = false;
+        _manageOpen = true;
+    }
+
+    private void CloseManageSpace() => _manageOpen = false;
+
+    private void OpenDisplayNameModal()
+    {
+        _drawerOpen = false;
+        _displayNameDraft = SpaceState.Me?.DisplayName ?? string.Empty;
+        _displayNameError = null;
+        _editNameOpen = true;
+    }
+
+    private void CloseDisplayNameModal()
+    {
+        if (_savingName)
+        {
+            return;
+        }
+
+        _editNameOpen = false;
+        _displayNameError = null;
+    }
+
+    private async Task SaveDisplayNameAsync()
+    {
+        if (_savingName)
+        {
+            return;
+        }
+
+        var trimmed = _displayNameDraft.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > SpaceLimits.MaxDisplayNameLength)
+        {
+            _displayNameError = SpaceMessages.BadDisplayName;
+            return;
+        }
+
+        _savingName = true;
+        _displayNameError = null;
+
+        try
+        {
+            var result = await SpaceService.UpdateDisplayNameAsync(trimmed);
+            if (!result.Success || result.Value is null)
+            {
+                _displayNameError = result.ToMessage("Could not update your display name.");
+                return;
+            }
+
+            await SpaceState.RefreshAsync(JS);
+            Toasts.ShowSuccess("Display name updated");
+            _editNameOpen = false;
+        }
+        finally
+        {
+            _savingName = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        SpaceState.OnChanged -= HandleSpaceStateChanged;
+    }
 }

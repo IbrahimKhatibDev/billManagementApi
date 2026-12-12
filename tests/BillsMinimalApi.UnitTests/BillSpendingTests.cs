@@ -13,7 +13,8 @@ public sealed class BillSpendingTests
     private static Bill NewBill(bool paid, bool card = false) => new()
     {
         Id = 7,
-        OwnerId = "owner-1",
+        SpaceId = 42,
+        PaidByUserId = paid ? "owner-1" : null,
         PayeeName = "PG&E",
         PaymentDue = 88.10m,
         DueDate = new DateTime(2026, 11, 20, 0, 0, 0, DateTimeKind.Utc),
@@ -49,7 +50,8 @@ public sealed class BillSpendingTests
         Assert.Equal(SpendingCategory.Utilities, expense.Category);
         Assert.True(expense.Paid);
         Assert.Equal(date, expense.Date);
-        Assert.Equal("owner-1", expense.OwnerId);
+        Assert.Equal(42, expense.SpaceId);
+        Assert.Equal("owner-1", expense.PaidByUserId);
         Assert.Same(bill, expense.Bill);
         Assert.Empty(expense.Items);
     }

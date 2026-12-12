@@ -38,6 +38,19 @@ public class ExpenseDto
     /// removed through their own routes.</summary>
     public long[] PhotoIds { get; set; } = Array.Empty<long>();
 
+    /// <summary>The user who paid this expense. Server-owned: filled on reads
+    /// and ignored on input.</summary>
+    public string? PaidByUserId { get; set; }
+
+    /// <summary>Display name of <see cref="PaidByUserId"/>. Server-owned:
+    /// filled on reads and ignored on input.</summary>
+    public string? PaidByName { get; set; }
+
+    /// <summary>Optional destination space on <c>PUT /restapi/expenses/{id}</c>
+    /// to move a standalone expense (and its receipt photos) between spaces.
+    /// Ignored on POST and null on reads.</summary>
+    public long? TargetSpaceId { get; set; }
+
     public int Version { get; set; }
 }
 

@@ -1,4 +1,5 @@
 @page
+@using BillsMinimalApi.Contracts
 @model BillsFrontEndBlazor.Pages.Account.RegisterModel
 @{
     Layout = "_AccountLayout";
@@ -29,6 +30,19 @@
                    autocomplete="username" autofocus placeholder="you@example.com" />
         </div>
         <span class="text-danger small" asp-validation-for="Input.Email"></span>
+    </div>
+
+    <div class="mb-3">
+        <label class="form-label" asp-for="Input.DisplayName">
+            Display name <span class="text-body-secondary fw-normal small">(optional)</span>
+        </label>
+        <div class="input-group">
+            <span class="input-group-text"><i class="ph ph-user"></i></span>
+            <input class="form-control" asp-for="Input.DisplayName" type="text"
+                   maxlength="@SpaceLimits.MaxDisplayNameLength"
+                   autocomplete="name" placeholder="How others see you in shared spaces" />
+        </div>
+        <span class="text-danger small" asp-validation-for="Input.DisplayName"></span>
     </div>
 
     <div class="mb-3">

@@ -15,6 +15,8 @@ namespace BillsMinimalApi.Dtos
         [Required(ErrorMessage = "Please enter a password")]
         [MinLength(8, ErrorMessage = "Password must be at least 8 characters")]
         public string Password { get; set; } = string.Empty;
+
+        public string? DisplayName { get; set; }
     }
 
     public class LoginRequest

@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using BillsFrontEndBlazor.Services;
+using BillsMinimalApi.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
@@ -48,7 +49,7 @@ namespace BillsFrontEndBlazor.Pages.Account
                 return Page();
             }
 
-            var result = await _auth.RegisterAsync(Input.Email, Input.Password, ct);
+            var result = await _auth.RegisterAsync(Input.Email, Input.Password, Input.DisplayName, ct);
 
             if (!result.Succeeded)
             {
@@ -72,6 +73,10 @@ namespace BillsFrontEndBlazor.Pages.Account
             [Required(ErrorMessage = "Please enter your email address")]
             [EmailAddress(ErrorMessage = "That does not look like an email address")]
             public string Email { get; set; } = string.Empty;
+
+            [StringLength(SpaceLimits.MaxDisplayNameLength, ErrorMessage = SpaceMessages.BadDisplayName)]
+            [Display(Name = "Display name")]
+            public string? DisplayName { get; set; }
 
             // Deliberately the weakest of the rules the API enforces. Anything
             // stricter here and the two disagree, which shows up as a form that

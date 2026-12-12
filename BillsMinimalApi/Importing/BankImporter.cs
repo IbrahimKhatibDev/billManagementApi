@@ -20,8 +20,8 @@ public sealed class ImportRefusedException(bool accountNotFound)
 
 /// <summary>
 /// Saves one import: each row's decision, and a bank row for each, in one
-/// transaction under the per-user advisory lock catch-up takes. Each row's
-/// fingerprint is computed here, never taken from the request.
+/// transaction under a per-user advisory lock. Each row's fingerprint is
+/// computed here, never taken from the request.
 /// </summary>
 public static class BankImporter
 {
@@ -108,19 +108,35 @@ public static class BankImporter
 
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
-            // The lock catch-up takes. One import per user at a time, and none
-            // while catch-up is making or paying bills.
+            // One import per user at a time; concurrent edits or catch-up writes to
+            // matched rows are caught by the Version concurrency check on SaveChanges.
             await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtext({ownerId}))", ct);
 
             var account = await db.BankAccounts.SingleOrDefaultAsync(a => a.Id == request.AccountId, ct)
                 ?? throw new ImportRefusedException(accountNotFound: true);
+
+            var memberSpaces = await db.SpaceMembers
+                .AsNoTracking()
+                .Where(m => m.UserId == ownerId)
+                .Join(
+                    db.Spaces.AsNoTracking(),
+                    m => m.SpaceId,
+                    s => s.Id,
+                    (_, s) => new { s.Id, s.IsPersonal })
+                .ToListAsync(ct);
+
+            var memberSpaceIds = memberSpaces.Select(s => s.Id).ToHashSet();
+            var personalSpaceId = memberSpaces.SingleOrDefault(s => s.IsPersonal)?.Id
+                ?? throw new InvalidOperationException("Cannot import without a Personal space.");
 
             if (request.Layout is { } layout)
             {
                 account.SaveLayout(layout);
             }
 
-            var outcome = await ApplyAsync(db, account, request.Rows ?? new List<ImportRowDecision>(), today, ct);
+            var outcome = await ApplyAsync(
+                db, ownerId, personalSpaceId, memberSpaceIds, account,
+                request.Rows ?? new List<ImportRowDecision>(), today, ct);
 
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
@@ -131,6 +147,9 @@ public static class BankImporter
 
     private static async Task<ImportOutcome> ApplyAsync(
         AppDbContext db,
+        string ownerId,
+        long personalSpaceId,
+        HashSet<long> memberSpaceIds,
         BankAccount account,
         List<ImportRowDecision> rows,
         DateTime today,
@@ -181,6 +200,8 @@ public static class BankImporter
                 case ImportDecision.Add:
                     var expense = new Expense
                     {
+                        SpaceId = personalSpaceId,
+                        PaidByUserId = ownerId,
                         Merchant = row.StoreName!.Trim(),
                         Date = bankRow.Date,
                         Total = row.Amount,
@@ -198,13 +219,15 @@ public static class BankImporter
                     break;
 
                 case ImportDecision.Join:
-                    bankRow.ExpenseId = await JoinAsync(db, account.Kind, row, claimedExpenses, today, ct);
+                    bankRow.ExpenseId = await JoinAsync(
+                        db, ownerId, memberSpaceIds, account.Kind, row, claimedExpenses, today, ct);
                     bankRow.Outcome = BankRowOutcome.Joined;
                     joined++;
                     break;
 
                 case ImportDecision.PayBill:
-                    bankRow.BillId = await PayBillAsync(db, account.Kind, row, claimedBills, ct);
+                    bankRow.BillId = await PayBillAsync(
+                        db, ownerId, memberSpaceIds, account.Kind, row, claimedBills, ct);
                     bankRow.Outcome = BankRowOutcome.PaidBill;
                     billsPaid++;
                     break;
@@ -244,6 +267,8 @@ public static class BankImporter
     /// </summary>
     private static async Task<long> JoinAsync(
         AppDbContext db,
+        string ownerId,
+        HashSet<long> memberSpaceIds,
         AccountKind kind,
         ImportRowDecision row,
         HashSet<long> claimed,
@@ -251,10 +276,13 @@ public static class BankImporter
         CancellationToken ct)
     {
         var expense = await db.Expenses
+            .IgnoreQueryFilters()
             .Include(e => e.Bill)
             .SingleOrDefaultAsync(e => e.Id == row.ExpenseId, ct);
 
         if (expense is null
+            || !memberSpaceIds.Contains(expense.SpaceId)
+            || expense.PaidByUserId != ownerId
             || expense.Version != row.Version
             || expense.Total != row.Amount
             || !claimed.Add(expense.Id)
@@ -294,14 +322,20 @@ public static class BankImporter
     /// </summary>
     private static async Task<long> PayBillAsync(
         AppDbContext db,
+        string ownerId,
+        HashSet<long> memberSpaceIds,
         AccountKind kind,
         ImportRowDecision row,
         HashSet<long> claimed,
         CancellationToken ct)
     {
-        var bill = await db.Bills.SingleOrDefaultAsync(b => b.Id == row.BillId, ct);
+        var bill = await db.Bills
+            .IgnoreQueryFilters()
+            .SingleOrDefaultAsync(b => b.Id == row.BillId, ct);
 
-        if (bill is null || bill.Version != row.Version
+        if (bill is null
+            || !memberSpaceIds.Contains(bill.SpaceId)
+            || bill.Version != row.Version
             || bill.Paid
             || bill.PaymentDue != row.Amount
             || !claimed.Add(bill.Id))
@@ -310,6 +344,7 @@ public static class BankImporter
         }
 
         bill.Paid = true;
+        bill.PaidByUserId = ownerId;
 
         if (kind == AccountKind.CreditCard && !bill.IsCardPayment)
         {
