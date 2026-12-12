@@ -79,10 +79,11 @@ public static class ReceiptEndpoints
 
             // Numbers about the call, never anything the receipt said.
             logger.LogInformation(
-                "Receipt read: {Photos} photos, model {Model}, {InputTokens} input tokens, "
-                + "{OutputTokens} output tokens, {DurationMs} ms, readable {Readable}",
-                images.Count, result.Model, result.InputTokens, result.OutputTokens,
-                clock.ElapsedMilliseconds, reading.Readable);
+                "Receipt read: {Photos} photos, model {Model}, escalated {Escalated}, "
+                + "{InputTokens} input tokens ({CachedInputTokens} cached), {OutputTokens} output tokens, "
+                + "{DurationMs} ms, readable {Readable}",
+                images.Count, result.Model, result.Escalated, result.InputTokens,
+                result.CachedInputTokens, result.OutputTokens, clock.ElapsedMilliseconds, reading.Readable);
 
             return Results.Ok(reading);
         })

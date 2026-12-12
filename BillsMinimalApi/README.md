@@ -996,26 +996,43 @@ at 200 with unnamed lines dropped and discounts negative.
 within three days either side, newest first, and is empty unless both a date and
 a total were read. It is a warning for the client to show; nothing is refused.
 
-**The model** sits behind `IReceiptReader`. `ClaudeReceiptReader` sends one
-Messages request through Anthropic's C# SDK — the photos in order, then the
-instructions — with the answer constrained by a JSON schema whose category is an
-enum of the thirteen names, so the reply always parses. It runs at low effort
-with a 60-second deadline over the whole call. A refusal, a timeout, an API error
-and a missing key all come back as `readable: false`. `ReceiptReadings.FromRaw`,
-in `BillsMinimalApi.Contracts`, is what turns the model's answer into the reading
-above, and it is unit tested there. The log line for a read has the photo count,
-the model, the token counts, the duration and readable or not — never anything
-the receipt said.
+**The model** sits behind `IReceiptReader`. By default, `TwoTierReceiptReader`
+normalizes uploaded images server-side with `ReceiptImageNormalizer`
+(`SkiaSharp` EXIF orientation fix, longest edge capped at 1,600px, baseline JPEG
+quality 80, passing small upright JPEGs under 250 KB through untouched) and
+calls `GeminiReceiptReader` with `gemini-2.5-flash-lite` under a 25-second
+primary deadline and 60-second total deadline. `GeminiReceiptRequest` posts to
+Gemini's REST `generateContent` endpoint with thinking disabled
+(`thinkingBudget: 0`), `systemInstruction` separated for implicit prompt caching,
+and a JSON Schema (`responseJsonSchema`) constraining `category` to the
+thirteen names. When `ReceiptReadQuality.ShouldEscalate` sees an incomplete or
+failed read (without penalizing Canadian receipts whose total includes tax/tip
+above the item sum), `TwoTierReceiptReader` escalates once to
+`gemini-2.5-flash` (unless `Receipts:GeminiFallbackModel` is blank or matches
+`GeminiModel`). Setting `Receipts:Provider = "Claude"` switches to
+`ClaudeReceiptReader` — wrapped in `TwoTierReceiptReader` with `fallback = null`
+so it receives the same image normalization — sending one Messages request
+through Anthropic's C# SDK at low effort with a 60-second deadline. A refusal, a
+timeout, an API error and a missing key for the active provider all come back as
+`readable: false`. `ReceiptReadings.FromRaw`, in `BillsMinimalApi.Contracts`, is
+what turns the model's answer into the reading above, and it is unit tested
+there. The log line for a read has the photo count, the model, whether it
+escalated, the input token count (with cached token count), the output token
+count, the duration and readable or not — never anything the receipt said.
 
 **Configuration.**
 
 | Setting | Where | Default |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | the environment only — never `appsettings.json` | none: reading answers "isn't set up" |
-| `Receipts:Model` | `appsettings.json` | `claude-sonnet-5-5` |
+| `Receipts:Provider` | `appsettings.json` | `Gemini` (`Gemini` or `Claude`) |
+| `GEMINI_API_KEY` | the environment only — never `appsettings.json` | none: when `Gemini` is active, reading answers "isn't set up" |
+| `Receipts:GeminiModel` | `appsettings.json` | `gemini-2.5-flash-lite` |
+| `Receipts:GeminiFallbackModel` | `appsettings.json` | `gemini-2.5-flash` (blank or equal to `GeminiModel` disables escalation) |
+| `ANTHROPIC_API_KEY` | the environment only — never `appsettings.json` | none: when `Claude` is active, reading answers "isn't set up" |
+| `Receipts:Model` | `appsettings.json` | `claude-sonnet-5-5` (used when `Provider` is `Claude`) |
 | `RateLimiting:ReceiptReads` | `appsettings.json` | 30 per 3600 seconds, per user |
 
-`docker-compose.yml` passes `ANTHROPIC_API_KEY` through from your shell.
+`docker-compose.yml` passes both `GEMINI_API_KEY` and `ANTHROPIC_API_KEY` through from your shell.
 
 **Storage.** `ReceiptPhotos` holds the bytes (`bytea`), the content type, a
 position from 1 to 4 that is unique within the expense, and its space
@@ -1360,11 +1377,11 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-1,291 tests across two projects, split by what they need to run:
+1,313 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 825 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.UnitTests/` | 847 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, receipt image normalization, Gemini/Claude request & reader logic, two-tier escalation & provider setup, and chart geometry, with no I/O in it |
 | `../tests/BillsMinimalApi.Tests/` | 466 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
