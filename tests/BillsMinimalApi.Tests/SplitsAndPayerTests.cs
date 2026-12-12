@@ -981,6 +981,18 @@ public sealed class SplitsAndPayerTests(PostgresApiFixture fixture) : ApiTestBas
         Assert.Equal(Fixture.OtherOwnerId, syncedBillExp.PaidByUserId);
         Assert.Equal(Sorted(Fixture.OwnerId, Fixture.OtherOwnerId), await ReadExpenseSplitsAsync(syncedBillExp.Id));
 
+        // Omitting SplitUserIds & PaidByUserId (null) also works on locked paid bill.
+        afterBill.PayeeName = "Toronto Hydro Electric";
+        afterBill.SplitUserIds = null;
+        afterBill.PaidByUserId = null;
+        var okBillNull = await homeA.PutAsJsonAsync($"{Routes.Bills}/{afterBill.Id}", afterBill);
+        Assert.Equal(HttpStatusCode.OK, okBillNull.StatusCode);
+        var afterBillNull = (await okBillNull.Content.ReadFromJsonAsync<BillDto>())!;
+        Assert.Equal("Toronto Hydro Electric", afterBillNull.PayeeName);
+        Assert.Equal(Fixture.OtherOwnerId, afterBillNull.PaidByUserId);
+        Assert.True(afterBillNull.IsLockedByFormerMember);
+        Assert.Equal(Sorted(Fixture.OwnerId, Fixture.OtherOwnerId), afterBillNull.SplitUserIds);
+
         // Unlocked expense (User A only) still permits financial edits and delete.
         soloExp.Total = 30.00m;
         Assert.Equal(HttpStatusCode.OK, (await homeA.PutAsJsonAsync($"{Routes.Expenses}/{soloExp.Id}", soloExp)).StatusCode);

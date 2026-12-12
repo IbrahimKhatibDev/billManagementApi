@@ -116,7 +116,7 @@
                         <button type="submit" class="btn btn-primary" disabled="@_saving">
                             @if (_saving)
                             {
-                                <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                                <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
                             }
                             Save settle-up
                         </button>
@@ -292,17 +292,22 @@
 
     private Task CloseAsync() => _saving ? Task.CompletedTask : OnClose.InvokeAsync();
 
-    private static bool TryParseAmount(string raw, out decimal amount)
+    private static bool TryParseAmount(string? raw, out decimal amount)
     {
-        var trimmed = raw.Trim();
+        var trimmed = (raw ?? string.Empty).Trim();
         if (trimmed.Length == 0)
         {
             amount = 0m;
             return false;
         }
 
-        return decimal.TryParse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture, out amount)
-            || decimal.TryParse(trimmed, NumberStyles.Number, CultureInfo.CurrentCulture, out amount);
+        const NumberStyles style = NumberStyles.AllowLeadingWhite
+            | NumberStyles.AllowTrailingWhite
+            | NumberStyles.AllowDecimalPoint
+            | NumberStyles.AllowLeadingSign;
+
+        return decimal.TryParse(trimmed, style, CultureInfo.InvariantCulture, out amount)
+            || decimal.TryParse(trimmed, style, CultureInfo.CurrentCulture, out amount);
     }
 
     private static Dictionary<string, string> BuildMemberLabels(

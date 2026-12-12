@@ -26,6 +26,38 @@ public static class SplitRules
     public const string NonMemberPayer = "The payer must be a member of this space.";
     public const string PersonalForeignPayer = "Cannot assign another user as payer in Personal space.";
 
+    /// <summary>
+    /// Acquires the transaction-scoped PostgreSQL advisory lock
+    /// (<c>space:{spaceId}</c>) shared across leave, join, settlement,
+    /// catch-up, and shared-space bill/expense writes.
+    /// </summary>
+    public static Task AcquireSpaceLockAsync(
+        AppDbContext db,
+        long spaceId,
+        CancellationToken cancellationToken = default)
+    {
+        var lockKey = FormattableString.Invariant($"space:{spaceId}");
+        return db.Database.ExecuteSqlAsync(
+            $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))",
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Acquires transaction-scoped PostgreSQL advisory locks for all distinct
+    /// <paramref name="spaceIds"/> in ascending ID order to prevent deadlocks
+    /// on multi-space operations (such as shared-to-shared moves or bank imports).
+    /// </summary>
+    public static async Task AcquireSpaceLocksAsync(
+        AppDbContext db,
+        IEnumerable<long> spaceIds,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var spaceId in spaceIds.Distinct().OrderBy(id => id))
+        {
+            await AcquireSpaceLockAsync(db, spaceId, cancellationToken);
+        }
+    }
+
     public static async Task<HashSet<string>> LoadMemberIdsAsync(
         AppDbContext db,
         long spaceId,

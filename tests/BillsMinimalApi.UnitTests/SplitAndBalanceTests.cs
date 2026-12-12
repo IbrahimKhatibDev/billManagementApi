@@ -47,6 +47,27 @@ public sealed class SplitAndBalanceTests
     }
 
     [Fact]
+    public void BalanceCalculator_throws_when_user_ids_are_null_or_whitespace()
+    {
+        Assert.ThrowsAny<ArgumentException>(() => BalanceCalculator.Compute(
+            ["u1"],
+            [new SplitExpenseEntry("", 10.00m, ["u1"])],
+            []));
+        Assert.ThrowsAny<ArgumentException>(() => BalanceCalculator.Compute(
+            ["u1"],
+            [new SplitExpenseEntry("   ", 10.00m, ["u1"])],
+            []));
+        Assert.ThrowsAny<ArgumentException>(() => BalanceCalculator.Compute(
+            ["u1", "u2"],
+            [],
+            [new SettlementEntry("", "u2", 10.00m)]));
+        Assert.ThrowsAny<ArgumentException>(() => BalanceCalculator.Compute(
+            ["u1", "u2"],
+            [],
+            [new SettlementEntry("u1", "   ", 10.00m)]));
+    }
+
+    [Fact]
     public void BalanceCalculator_computes_net_balances_across_expenses_refunds_and_settlements_summing_to_zero()
     {
         string[] members = ["sam", "alex", "jo", "pat"];

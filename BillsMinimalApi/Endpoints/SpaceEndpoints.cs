@@ -308,6 +308,7 @@ public static class SpaceEndpoints
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(s => s.PaysItself, false)
                         .SetProperty(s => s.PaidByUserId, (string?)null)
+                        .SetProperty(s => s.Version, s => s.Version + 1)
                         .SetProperty(s => s.UpdateTime, now),
                         ct);
 

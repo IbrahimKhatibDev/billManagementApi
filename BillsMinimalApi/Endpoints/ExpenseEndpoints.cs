@@ -145,25 +145,23 @@ public static class ExpenseEndpoints
             var userId = currentUser.Id ?? throw new InvalidOperationException(
                 "Cannot insert an Expense with no authenticated user.");
 
-            var memberIds = currentSpace.IsPersonal
-                ? new HashSet<string>(StringComparer.Ordinal)
-                : await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, cancellationToken);
-
-            var splitRes = SplitRules.ResolveCreateSplits(
-                memberIds, currentSpace.IsPersonal, dto.SplitUserIds);
-            if (splitRes.Error is not null)
-                return Results.BadRequest(splitRes.Error);
-
-            var payerRes = SplitRules.ResolvePayer(
-                memberIds, currentSpace.IsPersonal, dto.PaidByUserId, userId);
-            if (payerRes.Error is not null)
-                return Results.BadRequest(payerRes.Error);
-
-            var targetSplits = splitRes.UserIds!;
             Expense entity;
+            List<string> targetSplits;
 
-            if (targetSplits.Count == 0)
+            if (currentSpace.IsPersonal)
             {
+                var emptyMembers = new HashSet<string>(StringComparer.Ordinal);
+                var splitRes = SplitRules.ResolveCreateSplits(
+                    emptyMembers, isPersonal: true, dto.SplitUserIds);
+                if (splitRes.Error is not null)
+                    return Results.BadRequest(splitRes.Error);
+
+                var payerRes = SplitRules.ResolvePayer(
+                    emptyMembers, isPersonal: true, dto.PaidByUserId, userId);
+                if (payerRes.Error is not null)
+                    return Results.BadRequest(payerRes.Error);
+
+                targetSplits = splitRes.UserIds!;
                 entity = ExpenseMapper.ToNewEntity(dto);
                 entity.PaidByUserId = payerRes.UserId!;
                 db.Expenses.Add(entity);
@@ -172,21 +170,44 @@ public static class ExpenseEndpoints
             else
             {
                 var strategy = db.Database.CreateExecutionStrategy();
-                entity = await strategy.ExecuteAsync(async ct =>
+                var createOutcome = await strategy.ExecuteAsync(async ct =>
                 {
                     db.ChangeTracker.Clear();
                     await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
+                    await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
+
+                    var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                    if (!memberIds.Contains(userId))
+                        return (Error: (IResult?)Results.NotFound(), Created: (Expense?)null, Splits: (List<string>?)null);
+
+                    var splitRes = SplitRules.ResolveCreateSplits(
+                        memberIds, isPersonal: false, dto.SplitUserIds);
+                    if (splitRes.Error is not null)
+                        return (Error: (IResult?)Results.BadRequest(splitRes.Error), Created: (Expense?)null, Splits: (List<string>?)null);
+
+                    var payerRes = SplitRules.ResolvePayer(
+                        memberIds, isPersonal: false, dto.PaidByUserId, userId);
+                    if (payerRes.Error is not null)
+                        return (Error: (IResult?)Results.BadRequest(payerRes.Error), Created: (Expense?)null, Splits: (List<string>?)null);
+
+                    var resolvedSplits = splitRes.UserIds!;
                     var created = ExpenseMapper.ToNewEntity(dto);
                     created.PaidByUserId = payerRes.UserId!;
                     db.Expenses.Add(created);
                     await db.SaveChangesAsync(ct);
 
-                    SplitRules.AddExpenseSplits(db, created.Id, targetSplits);
+                    SplitRules.AddExpenseSplits(db, created.Id, resolvedSplits);
                     await db.SaveChangesAsync(ct);
                     await transaction.CommitAsync(ct);
-                    return created;
+                    return (Error: (IResult?)null, Created: (Expense?)created, Splits: (List<string>?)resolvedSplits);
                 }, cancellationToken);
+
+                if (createOutcome.Error is not null)
+                    return createOutcome.Error;
+
+                entity = createOutcome.Created!;
+                targetSplits = createOutcome.Splits!;
             }
 
             var paidByName = await db.DisplayNameOfAsync(entity.PaidByUserId, cancellationToken);
@@ -205,35 +226,82 @@ public static class ExpenseEndpoints
         // and "mark the whole import paid" can be hundreds of rows. Only rows
         // that are still pending are touched, and each gets its version bumped
         // so a form left open on one 409s instead of writing the old status back.
-        group.MapPost("/paid", async (MarkPaidRequest request, AppDbContext db, CancellationToken cancellationToken) =>
+        group.MapPost("/paid", async (
+            MarkPaidRequest request,
+            AppDbContext db,
+            ICurrentUser currentUser,
+            ICurrentSpace currentSpace,
+            CancellationToken cancellationToken) =>
         {
             var ids = (request.Ids ?? new List<long>()).Distinct().ToList();
 
             if (ids.Count > MarkPaidRequest.MaxIds)
                 return Results.BadRequest($"At most {MarkPaidRequest.MaxIds} expenses at a time.");
 
-            // The ownership filter applies here as everywhere: someone else's id
-            // simply is not found, and lands in Skipped.
-            var pending = await db.Expenses
-                .Where(e => ids.Contains(e.Id) && !e.Paid)
-                .ToListAsync(cancellationToken);
-
-            foreach (var expense in pending)
+            if (currentSpace.IsPersonal)
             {
-                expense.Paid = true;
-                expense.Version++;
+                // The ownership filter applies here as everywhere: someone else's id
+                // simply is not found, and lands in Skipped.
+                var pending = await db.Expenses
+                    .Where(e => ids.Contains(e.Id) && !e.Paid)
+                    .ToListAsync(cancellationToken);
+
+                foreach (var expense in pending)
+                {
+                    expense.Paid = true;
+                    expense.Version++;
+                }
+
+                try
+                {
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    return Results.Conflict("The data has changed since your last read.");
+                }
+
+                return Results.Ok(new ExpensePaidOutcome(pending.Count, ids.Count - pending.Count));
             }
 
-            try
-            {
-                await db.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                return Results.Conflict("The data has changed since your last read.");
-            }
+            if (currentUser.Id is not { } userId)
+                return Results.Unauthorized();
 
-            return Results.Ok(new ExpensePaidOutcome(pending.Count, ids.Count - pending.Count));
+            var strategy = db.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync<IResult>(async ct =>
+            {
+                db.ChangeTracker.Clear();
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
+
+                var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                if (!memberIds.Contains(userId))
+                    return Results.NotFound();
+
+                var pending = await db.Expenses
+                    .Where(e => ids.Contains(e.Id) && !e.Paid)
+                    .ToListAsync(ct);
+
+                foreach (var expense in pending)
+                {
+                    expense.Paid = true;
+                    expense.Version++;
+                }
+
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return Results.Conflict("The data has changed since your last read.");
+                }
+
+                await transaction.CommitAsync(ct);
+                return Results.Ok(new ExpensePaidOutcome(pending.Count, ids.Count - pending.Count));
+            }, cancellationToken);
         });
 
         // PUT
@@ -248,9 +316,12 @@ public static class ExpenseEndpoints
             if (id != dto.Id)
                 return Results.BadRequest("ID mismatch");
 
+            if (currentUser.Id is not { } userId)
+                return Results.Unauthorized();
+
             var isMoving = dto.TargetSpaceId is { } targetSpaceId && targetSpaceId != currentSpace.Id;
 
-            if (!isMoving)
+            if (!isMoving && currentSpace.IsPersonal)
             {
                 var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
                 if (existing is null)
@@ -259,70 +330,17 @@ public static class ExpenseEndpoints
                 if (existing.BillId is not null)
                     return Results.Conflict(FromBillMessage);
 
-                var currentMemberIds = currentSpace.IsPersonal
-                    ? new HashSet<string>(StringComparer.Ordinal)
-                    : await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, cancellationToken);
-                var existingSplits = currentSpace.IsPersonal
-                    ? new List<string>()
-                    : await SplitRules.LoadExpenseSplitsAsync(db, existing.Id, cancellationToken);
+                if (dto.SplitUserIds is { Count: > 0 })
+                    return Results.BadRequest(SplitRules.PersonalSplitsNotAllowed);
 
-                var isLocked = !currentSpace.IsPersonal
-                    && SplitRules.IsLockedByFormerMember(currentMemberIds, existing.PaidByUserId, existingSplits);
+                var payerRes = SplitRules.ResolvePayer(
+                    new HashSet<string>(StringComparer.Ordinal), isPersonal: true, dto.PaidByUserId, existing.PaidByUserId);
+                if (payerRes.Error is not null)
+                    return Results.BadRequest(payerRes.Error);
 
-                List<string> targetSplits;
-                string resolvedPayerId;
-
-                if (isLocked)
-                {
-                    var amountChanged = dto.Total != existing.Total;
-                    var payerChanged = !string.IsNullOrEmpty(dto.PaidByUserId)
-                        && !string.Equals(dto.PaidByUserId, existing.PaidByUserId, StringComparison.Ordinal);
-                    var splitsChanged = dto.SplitUserIds is not null
-                        && !SplitRules.SameUserSet(dto.SplitUserIds, existingSplits);
-
-                    if (amountChanged || payerChanged || splitsChanged)
-                        return Results.Conflict(SpaceMessages.LockedByFormerMember);
-
-                    targetSplits = existingSplits;
-                    resolvedPayerId = existing.PaidByUserId;
-                }
-                else if (currentSpace.IsPersonal)
-                {
-                    if (dto.SplitUserIds is { Count: > 0 })
-                        return Results.BadRequest(SplitRules.PersonalSplitsNotAllowed);
-
-                    var payerRes = SplitRules.ResolvePayer(
-                        currentMemberIds, isPersonal: true, dto.PaidByUserId, existing.PaidByUserId);
-                    if (payerRes.Error is not null)
-                        return Results.BadRequest(payerRes.Error);
-
-                    targetSplits = new List<string>();
-                    resolvedPayerId = payerRes.UserId!;
-                }
-                else
-                {
-                    if (dto.SplitUserIds is null)
-                    {
-                        targetSplits = existingSplits;
-                    }
-                    else
-                    {
-                        var splitRes = SplitRules.ResolveCreateSplits(
-                            currentMemberIds, isPersonal: false, dto.SplitUserIds);
-                        if (splitRes.Error is not null)
-                            return Results.BadRequest(splitRes.Error);
-                        targetSplits = splitRes.UserIds!;
-                    }
-
-                    var payerRes = SplitRules.ResolvePayer(
-                        currentMemberIds, isPersonal: false, dto.PaidByUserId, existing.PaidByUserId);
-                    if (payerRes.Error is not null)
-                        return Results.BadRequest(payerRes.Error);
-                    resolvedPayerId = payerRes.UserId!;
-                }
-
+                var targetSplits = new List<string>();
                 ExpenseMapper.ApplyEditableFields(dto, existing);
-                existing.PaidByUserId = resolvedPayerId;
+                existing.PaidByUserId = payerRes.UserId!;
 
                 // Optimistic concurrency, exactly as the bill PUT does it: the
                 // UPDATE's WHERE clause is built from the original value, so it has
@@ -330,10 +348,7 @@ public static class ExpenseEndpoints
                 db.Entry(existing).Property(e => e.Version).OriginalValue = dto.Version;
                 existing.Version = dto.Version + 1;
 
-                if (!isLocked)
-                {
-                    await SplitRules.SyncExpenseSplitsAsync(db, existing.Id, targetSplits, cancellationToken);
-                }
+                await SplitRules.SyncExpenseSplitsAsync(db, existing.Id, targetSplits, cancellationToken);
 
                 try
                 {
@@ -349,7 +364,107 @@ public static class ExpenseEndpoints
                     await db.PhotoIdsOfAsync(id, cancellationToken),
                     await db.DisplayNameOfAsync(existing.PaidByUserId, cancellationToken),
                     targetSplits,
-                    isLocked));
+                    isLockedByFormerMember: false));
+            }
+
+            if (!isMoving)
+            {
+                var putStrategy = db.Database.CreateExecutionStrategy();
+                var putOutcome = await putStrategy.ExecuteAsync(async ct =>
+                {
+                    db.ChangeTracker.Clear();
+                    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                    await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
+
+                    var currentMemberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                    if (!currentMemberIds.Contains(userId))
+                        return (Error: (IResult?)Results.NotFound(), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+
+                    var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, ct);
+                    if (existing is null)
+                        return (Error: (IResult?)Results.NotFound(), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+
+                    if (existing.BillId is not null)
+                        return (Error: (IResult?)Results.Conflict(FromBillMessage), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+
+                    var existingSplits = await SplitRules.LoadExpenseSplitsAsync(db, existing.Id, ct);
+                    var isLocked = SplitRules.IsLockedByFormerMember(currentMemberIds, existing.PaidByUserId, existingSplits);
+
+                    List<string> targetSplits;
+                    string resolvedPayerId;
+
+                    if (isLocked)
+                    {
+                        var amountChanged = dto.Total != existing.Total;
+                        var payerChanged = !string.IsNullOrEmpty(dto.PaidByUserId)
+                            && !string.Equals(dto.PaidByUserId, existing.PaidByUserId, StringComparison.Ordinal);
+                        var splitsChanged = dto.SplitUserIds is not null
+                            && !SplitRules.SameUserSet(dto.SplitUserIds, existingSplits);
+
+                        if (amountChanged || payerChanged || splitsChanged)
+                            return (Error: (IResult?)Results.Conflict(SpaceMessages.LockedByFormerMember), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+
+                        targetSplits = existingSplits;
+                        resolvedPayerId = existing.PaidByUserId;
+                    }
+                    else
+                    {
+                        if (dto.SplitUserIds is null)
+                        {
+                            targetSplits = existingSplits;
+                        }
+                        else
+                        {
+                            var splitRes = SplitRules.ResolveCreateSplits(
+                                currentMemberIds, isPersonal: false, dto.SplitUserIds);
+                            if (splitRes.Error is not null)
+                                return (Error: (IResult?)Results.BadRequest(splitRes.Error), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+                            targetSplits = splitRes.UserIds!;
+                        }
+
+                        var payerRes = SplitRules.ResolvePayer(
+                            currentMemberIds, isPersonal: false, dto.PaidByUserId, existing.PaidByUserId);
+                        if (payerRes.Error is not null)
+                            return (Error: (IResult?)Results.BadRequest(payerRes.Error), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+                        resolvedPayerId = payerRes.UserId!;
+                    }
+
+                    ExpenseMapper.ApplyEditableFields(dto, existing);
+                    existing.PaidByUserId = resolvedPayerId;
+
+                    db.Entry(existing).Property(e => e.Version).OriginalValue = dto.Version;
+                    existing.Version = dto.Version + 1;
+
+                    if (!isLocked)
+                    {
+                        await SplitRules.SyncExpenseSplitsAsync(db, existing.Id, targetSplits, ct);
+                    }
+
+                    try
+                    {
+                        await db.SaveChangesAsync(ct);
+                    }
+                    catch (DbUpdateConcurrencyException)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return (Error: (IResult?)Results.Conflict("The data has changed since your last read."), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+                    }
+
+                    await transaction.CommitAsync(ct);
+                    return (Error: (IResult?)null, Saved: (Expense?)existing, Splits: (List<string>?)targetSplits, Locked: isLocked);
+                }, cancellationToken);
+
+                if (putOutcome.Error is not null)
+                    return putOutcome.Error;
+
+                var saved = putOutcome.Saved!;
+                return Results.Ok(ExpenseMapper.ToDto(
+                    saved,
+                    await db.PhotoIdsOfAsync(id, cancellationToken),
+                    await db.DisplayNameOfAsync(saved.PaidByUserId, cancellationToken),
+                    putOutcome.Splits,
+                    putOutcome.Locked));
             }
 
             // Moving an expense updates Expenses, ExpenseSplits, and ReceiptPhotos
@@ -362,15 +477,39 @@ public static class ExpenseEndpoints
                 db.ChangeTracker.Clear();
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
+                var destIsPersonal = await db.Spaces
+                    .AsNoTracking()
+                    .Where(s => s.Id == destinationId)
+                    .Select(s => (bool?)s.IsPersonal)
+                    .SingleOrDefaultAsync(ct);
+
+                if (destIsPersonal is null)
+                    return (Error: (IResult?)Results.NotFound(), Moved: (Expense?)null, Splits: (List<string>?)null);
+
+                // Acquire shared-space advisory lock(s) in ascending spaceId order
+                // so Shared -> Shared moves never deadlock and always serialize with /leave.
+                var lockIds = new List<long>(2);
+                if (!currentSpace.IsPersonal)
+                    lockIds.Add(currentSpace.Id);
+                if (!destIsPersonal.Value)
+                    lockIds.Add(destinationId);
+                if (lockIds.Count > 0)
+                    await SplitRules.AcquireSpaceLocksAsync(db, lockIds, ct);
+
+                HashSet<string>? currentMemberIds = null;
+                if (!currentSpace.IsPersonal)
+                {
+                    currentMemberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                    if (!currentMemberIds.Contains(userId))
+                        return (Error: (IResult?)Results.NotFound(), Moved: (Expense?)null, Splits: (List<string>?)null);
+                }
+
                 var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, ct);
                 if (existing is null)
                     return (Error: (IResult?)Results.NotFound(), Moved: (Expense?)null, Splits: (List<string>?)null);
 
                 if (existing.BillId is not null)
                     return (Error: (IResult?)Results.Conflict(FromBillMessage), Moved: (Expense?)null, Splits: (List<string>?)null);
-
-                if (currentUser.Id is not { } userId)
-                    return (Error: (IResult?)Results.Unauthorized(), Moved: (Expense?)null, Splits: (List<string>?)null);
 
                 var targetSpace = await (
                     from m in db.SpaceMembers.AsNoTracking()
@@ -388,8 +527,7 @@ public static class ExpenseEndpoints
 
                 if (!currentSpace.IsPersonal)
                 {
-                    var currentMemberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
-                    if (SplitRules.IsLockedByFormerMember(currentMemberIds, existing.PaidByUserId, existingSplits))
+                    if (SplitRules.IsLockedByFormerMember(currentMemberIds!, existing.PaidByUserId, existingSplits))
                         return (
                             Error: (IResult?)Results.Conflict(SpaceMessages.LockedByFormerMember),
                             Moved: (Expense?)null,
@@ -525,72 +663,147 @@ public static class ExpenseEndpoints
             long id,
             ExpenseDateDto dto,
             AppDbContext db,
+            ICurrentUser currentUser,
             ICurrentSpace currentSpace,
             CancellationToken cancellationToken) =>
         {
-            var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
-            if (existing is null)
-                return Results.NotFound();
-
-            // Validation guarantees a value. Cut to the day, as ApplyEditableFields does.
-            existing.Date = UtcDateTime.Normalize(dto.Date!.Value).Date;
-
-            // Optimistic concurrency, exactly as the PUT above.
-            db.Entry(existing).Property(e => e.Version).OriginalValue = dto.Version;
-            existing.Version = dto.Version + 1;
-
-            try
+            if (currentSpace.IsPersonal)
             {
-                await db.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                return Results.Conflict("The data has changed since your last read.");
+                var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
+                if (existing is null)
+                    return Results.NotFound();
+
+                // Validation guarantees a value. Cut to the day, as ApplyEditableFields does.
+                existing.Date = UtcDateTime.Normalize(dto.Date!.Value).Date;
+
+                // Optimistic concurrency, exactly as the PUT above.
+                db.Entry(existing).Property(e => e.Version).OriginalValue = dto.Version;
+                existing.Version = dto.Version + 1;
+
+                try
+                {
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    return Results.Conflict("The data has changed since your last read.");
+                }
+
+                return Results.Ok(ExpenseMapper.ToDto(
+                    existing,
+                    await db.PhotoIdsOfAsync(id, cancellationToken),
+                    await db.DisplayNameOfAsync(existing.PaidByUserId, cancellationToken),
+                    splitUserIds: null,
+                    isLockedByFormerMember: false));
             }
 
-            List<string>? splits = null;
-            var isLocked = false;
-            if (!currentSpace.IsPersonal)
-            {
-                splits = await SplitRules.LoadExpenseSplitsAsync(db, id, cancellationToken);
-                var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, cancellationToken);
-                isLocked = SplitRules.IsLockedByFormerMember(memberIds, existing.PaidByUserId, splits);
-            }
+            if (currentUser.Id is not { } userId)
+                return Results.Unauthorized();
 
+            var dateStrategy = db.Database.CreateExecutionStrategy();
+            var dateOutcome = await dateStrategy.ExecuteAsync(async ct =>
+            {
+                db.ChangeTracker.Clear();
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
+
+                var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                if (!memberIds.Contains(userId))
+                    return (Error: (IResult?)Results.NotFound(), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+
+                var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, ct);
+                if (existing is null)
+                    return (Error: (IResult?)Results.NotFound(), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+
+                existing.Date = UtcDateTime.Normalize(dto.Date!.Value).Date;
+                db.Entry(existing).Property(e => e.Version).OriginalValue = dto.Version;
+                existing.Version = dto.Version + 1;
+
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return (Error: (IResult?)Results.Conflict("The data has changed since your last read."), Saved: (Expense?)null, Splits: (List<string>?)null, Locked: false);
+                }
+
+                var splits = await SplitRules.LoadExpenseSplitsAsync(db, id, ct);
+                var isLocked = SplitRules.IsLockedByFormerMember(memberIds, existing.PaidByUserId, splits);
+
+                await transaction.CommitAsync(ct);
+                return (Error: (IResult?)null, Saved: (Expense?)existing, Splits: (List<string>?)splits, Locked: isLocked);
+            }, cancellationToken);
+
+            if (dateOutcome.Error is not null)
+                return dateOutcome.Error;
+
+            var savedDate = dateOutcome.Saved!;
             return Results.Ok(ExpenseMapper.ToDto(
-                existing,
+                savedDate,
                 await db.PhotoIdsOfAsync(id, cancellationToken),
-                await db.DisplayNameOfAsync(existing.PaidByUserId, cancellationToken),
-                splits,
-                isLocked));
+                await db.DisplayNameOfAsync(savedDate.PaidByUserId, cancellationToken),
+                dateOutcome.Splits,
+                dateOutcome.Locked));
         });
 
         // DELETE
         group.MapDelete("/{id:long}", async (
             long id,
             AppDbContext db,
+            ICurrentUser currentUser,
             ICurrentSpace currentSpace,
             CancellationToken cancellationToken) =>
         {
-            var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
-            if (existing is null)
-                return Results.NotFound();
-
-            if (existing.BillId is not null)
-                return Results.Conflict(FromBillMessage);
-
-            if (!currentSpace.IsPersonal)
+            if (currentSpace.IsPersonal)
             {
-                var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, cancellationToken);
-                var splits = await SplitRules.LoadExpenseSplitsAsync(db, existing.Id, cancellationToken);
-                if (SplitRules.IsLockedByFormerMember(memberIds, existing.PaidByUserId, splits))
-                    return Results.Conflict(SpaceMessages.LockedByFormerMember);
+                var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
+                if (existing is null)
+                    return Results.NotFound();
+
+                if (existing.BillId is not null)
+                    return Results.Conflict(FromBillMessage);
+
+                db.Expenses.Remove(existing);
+                await db.SaveChangesAsync(cancellationToken);
+
+                return Results.NoContent();
             }
 
-            db.Expenses.Remove(existing);
-            await db.SaveChangesAsync(cancellationToken);
+            if (currentUser.Id is not { } userId)
+                return Results.Unauthorized();
 
-            return Results.NoContent();
+            var strategy = db.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync<IResult>(async ct =>
+            {
+                db.ChangeTracker.Clear();
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
+
+                var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                if (!memberIds.Contains(userId))
+                    return Results.NotFound();
+
+                var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, ct);
+                if (existing is null)
+                    return Results.NotFound();
+
+                if (existing.BillId is not null)
+                    return Results.Conflict(FromBillMessage);
+
+                var splits = await SplitRules.LoadExpenseSplitsAsync(db, existing.Id, ct);
+                if (SplitRules.IsLockedByFormerMember(memberIds, existing.PaidByUserId, splits))
+                    return Results.Conflict(SpaceMessages.LockedByFormerMember);
+
+                db.Expenses.Remove(existing);
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+
+                return Results.NoContent();
+            }, cancellationToken);
         });
     }
 }

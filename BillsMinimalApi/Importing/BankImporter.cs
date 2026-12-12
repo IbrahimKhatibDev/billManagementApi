@@ -126,6 +126,31 @@ public static class BankImporter
                     (_, s) => new { s.Id, s.IsPersonal })
                 .ToListAsync(ct);
 
+            var rows = request.Rows ?? new List<ImportRowDecision>();
+            var sharedSpaceIds = memberSpaces
+                .Where(s => !s.IsPersonal)
+                .Select(s => s.Id)
+                .ToList();
+
+            if (sharedSpaceIds.Count > 0
+                && rows.Any(r => r.Decision is ImportDecision.PayBill or ImportDecision.Join))
+            {
+                // Acquire per-space advisory locks in ascending ID order after the
+                // per-user lock so paying or joining a shared-space row serializes
+                // with POST /restapi/spaces/{id}/leave without risking deadlock.
+                await SplitRules.AcquireSpaceLocksAsync(db, sharedSpaceIds, ct);
+
+                memberSpaces = await db.SpaceMembers
+                    .AsNoTracking()
+                    .Where(m => m.UserId == ownerId)
+                    .Join(
+                        db.Spaces.AsNoTracking(),
+                        m => m.SpaceId,
+                        s => s.Id,
+                        (_, s) => new { s.Id, s.IsPersonal })
+                    .ToListAsync(ct);
+            }
+
             var memberSpaceIds = memberSpaces.Select(s => s.Id).ToHashSet();
             var personalSpaceId = memberSpaces.SingleOrDefault(s => s.IsPersonal)?.Id
                 ?? throw new InvalidOperationException("Cannot import without a Personal space.");
@@ -138,7 +163,7 @@ public static class BankImporter
             var pendingExpenseSplits = new List<PendingExpenseSplits>();
             var outcome = await ApplyAsync(
                 db, ownerId, personalSpaceId, memberSpaceIds, account,
-                request.Rows ?? new List<ImportRowDecision>(), today, pendingExpenseSplits, ct);
+                rows, today, pendingExpenseSplits, ct);
 
             await db.SaveChangesAsync(ct);
 

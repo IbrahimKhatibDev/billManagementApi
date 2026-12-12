@@ -223,19 +223,28 @@ namespace BillsFrontEndBlazor.Pages
 
             if (balancesTask is not null)
             {
-                var balancesResult = await balancesTask;
-
-                if (_disposed
-                    || balancesGeneration != _balancesGeneration
-                    || expectedSpaceId != SpaceState.ActiveSpaceId
-                    || SpaceState.IsPersonal)
+                try
                 {
-                    return;
-                }
+                    var balancesResult = await balancesTask;
 
-                ApplyBalancesResult(balancesResult);
-                _balancesLoading = false;
-                StateHasChanged();
+                    if (_disposed
+                        || balancesGeneration != _balancesGeneration
+                        || expectedSpaceId != SpaceState.ActiveSpaceId
+                        || SpaceState.IsPersonal)
+                    {
+                        return;
+                    }
+
+                    ApplyBalancesResult(balancesResult);
+                }
+                finally
+                {
+                    if (!_disposed && balancesGeneration == _balancesGeneration)
+                    {
+                        _balancesLoading = false;
+                        StateHasChanged();
+                    }
+                }
             }
         }
 

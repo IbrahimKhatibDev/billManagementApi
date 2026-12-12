@@ -213,32 +213,11 @@ namespace BillsMinimalApi.Endpoints
                 if (currentUser.Id is not { } userId)
                     return Results.Unauthorized();
 
-                var memberIds = currentSpace.IsPersonal
-                    ? new HashSet<string>(StringComparer.Ordinal)
-                    : await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, cancellationToken);
-
-                var splitResolution = SplitRules.ResolveCreateSplits(
-                    memberIds, currentSpace.IsPersonal, dto.SplitUserIds);
-                if (splitResolution.Error is not null)
-                    return Results.BadRequest(splitResolution.Error);
-
-                string? resolvedPayerId = null;
-                if (dto.Paid)
-                {
-                    var payerResolution = SplitRules.ResolvePayer(
-                        memberIds, currentSpace.IsPersonal, dto.PaidByUserId, userId);
-                    if (payerResolution.Error is not null)
-                        return Results.BadRequest(payerResolution.Error);
-                    resolvedPayerId = payerResolution.UserId;
-                }
-
-                var targetSplits = splitResolution.UserIds!;
                 var todayForSeries = dto.Repeat is not null ? UtcDateTime.TodayFrom(time) : default;
                 RepeatSchedule? repeatSchedule = null;
                 bool repeatPaysItself = false;
-                string? repeatPayerId = null;
 
-                // Validate repeating schedule before starting a transaction.
+                // Validate repeating schedule shape/dates before starting a transaction.
                 if (dto.Repeat is { } repeat)
                 {
                     repeatSchedule = repeat.Schedule();
@@ -253,17 +232,9 @@ namespace BillsMinimalApi.Endpoints
                         return Results.BadRequest(BillMessages.TooFarAhead);
 
                     repeatPaysItself = repeat.PaysItself;
-                    if (repeatPaysItself)
-                    {
-                        var repeatPayerResolution = SplitRules.ResolvePayer(
-                            memberIds, currentSpace.IsPersonal, repeat.PaidByUserId, userId);
-                        if (repeatPayerResolution.Error is not null)
-                            return Results.BadRequest(repeatPayerResolution.Error);
-                        repeatPayerId = repeatPayerResolution.UserId;
-                    }
                 }
 
-                Bill BuildEntity()
+                Bill BuildEntity(string? resolvedPayerId, string? repeatPayerId)
                 {
                     // ToNewEntity, not ToEntity: a client-supplied Id must never
                     // reach the identity column. See BillMapper for why.
@@ -282,10 +253,38 @@ namespace BillsMinimalApi.Endpoints
 
                 var paidOn = UtcDateTime.Today;
                 Bill entity;
+                List<string> targetSplits;
 
-                if (targetSplits.Count == 0)
+                if (currentSpace.IsPersonal)
                 {
-                    entity = BuildEntity();
+                    var emptyMembers = new HashSet<string>(StringComparer.Ordinal);
+                    var splitResolution = SplitRules.ResolveCreateSplits(
+                        emptyMembers, isPersonal: true, dto.SplitUserIds);
+                    if (splitResolution.Error is not null)
+                        return Results.BadRequest(splitResolution.Error);
+
+                    string? resolvedPayerId = null;
+                    if (dto.Paid)
+                    {
+                        var payerResolution = SplitRules.ResolvePayer(
+                            emptyMembers, isPersonal: true, dto.PaidByUserId, userId);
+                        if (payerResolution.Error is not null)
+                            return Results.BadRequest(payerResolution.Error);
+                        resolvedPayerId = payerResolution.UserId;
+                    }
+
+                    string? repeatPayerId = null;
+                    if (repeatSchedule is not null && repeatPaysItself)
+                    {
+                        var repeatPayerResolution = SplitRules.ResolvePayer(
+                            emptyMembers, isPersonal: true, dto.Repeat!.PaidByUserId, userId);
+                        if (repeatPayerResolution.Error is not null)
+                            return Results.BadRequest(repeatPayerResolution.Error);
+                        repeatPayerId = repeatPayerResolution.UserId;
+                    }
+
+                    targetSplits = splitResolution.UserIds!;
+                    entity = BuildEntity(resolvedPayerId, repeatPayerId);
                     db.Bills.Add(entity);
                     await BillSpending.ReconcileAsync(db, entity, paidOn, targetSplits, cancellationToken);
                     await db.SaveChangesAsync(cancellationToken);
@@ -293,22 +292,54 @@ namespace BillsMinimalApi.Endpoints
                 else
                 {
                     var strategy = db.Database.CreateExecutionStrategy();
-                    entity = await strategy.ExecuteAsync(async ct =>
+                    var createOutcome = await strategy.ExecuteAsync(async ct =>
                     {
                         db.ChangeTracker.Clear();
                         await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
-                        var created = BuildEntity();
+                        await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
+
+                        var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                        if (!memberIds.Contains(userId))
+                            return (Error: (IResult?)Results.NotFound(), Created: (Bill?)null, Splits: (List<string>?)null);
+
+                        var splitResolution = SplitRules.ResolveCreateSplits(
+                            memberIds, isPersonal: false, dto.SplitUserIds);
+                        if (splitResolution.Error is not null)
+                            return (Error: (IResult?)Results.BadRequest(splitResolution.Error), Created: (Bill?)null, Splits: (List<string>?)null);
+
+                        string? resolvedPayerId = null;
+                        if (dto.Paid)
+                        {
+                            var payerResolution = SplitRules.ResolvePayer(
+                                memberIds, isPersonal: false, dto.PaidByUserId, userId);
+                            if (payerResolution.Error is not null)
+                                return (Error: (IResult?)Results.BadRequest(payerResolution.Error), Created: (Bill?)null, Splits: (List<string>?)null);
+                            resolvedPayerId = payerResolution.UserId;
+                        }
+
+                        string? repeatPayerId = null;
+                        if (repeatSchedule is not null && repeatPaysItself)
+                        {
+                            var repeatPayerResolution = SplitRules.ResolvePayer(
+                                memberIds, isPersonal: false, dto.Repeat!.PaidByUserId, userId);
+                            if (repeatPayerResolution.Error is not null)
+                                return (Error: (IResult?)Results.BadRequest(repeatPayerResolution.Error), Created: (Bill?)null, Splits: (List<string>?)null);
+                            repeatPayerId = repeatPayerResolution.UserId;
+                        }
+
+                        var resolvedSplits = splitResolution.UserIds!;
+                        var created = BuildEntity(resolvedPayerId, repeatPayerId);
                         db.Bills.Add(created);
 
                         // A bill can be created already paid, and then it is spending
                         // from the start. Same transaction, so all rows or none.
                         var pendingExpSplits = await BillSpending.ReconcileAsync(
-                            db, created, paidOn, targetSplits, ct);
+                            db, created, paidOn, resolvedSplits, ct);
 
                         await db.SaveChangesAsync(ct);
 
-                        SplitRules.AddBillSplits(db, created.Id, targetSplits);
+                        SplitRules.AddBillSplits(db, created.Id, resolvedSplits);
                         if (pendingExpSplits is { } pending)
                         {
                             SplitRules.AddExpenseSplits(db, pending.Expense.Id, pending.UserIds);
@@ -316,8 +347,14 @@ namespace BillsMinimalApi.Endpoints
 
                         await db.SaveChangesAsync(ct);
                         await transaction.CommitAsync(ct);
-                        return created;
+                        return (Error: (IResult?)null, Created: (Bill?)created, Splits: (List<string>?)resolvedSplits);
                     }, cancellationToken);
+
+                    if (createOutcome.Error is not null)
+                        return createOutcome.Error;
+
+                    entity = createOutcome.Created!;
+                    targetSplits = createOutcome.Splits!;
                 }
 
                 var payerNames = await db.DisplayNamesByIdAsync(
@@ -366,6 +403,46 @@ namespace BillsMinimalApi.Endpoints
                     db.ChangeTracker.Clear();
                     await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
+                    if (isMoving)
+                    {
+                        var destinationId = dto.TargetSpaceId!.Value;
+                        var destIsPersonal = await db.Spaces
+                            .AsNoTracking()
+                            .Where(s => s.Id == destinationId)
+                            .Select(s => (bool?)s.IsPersonal)
+                            .SingleOrDefaultAsync(ct);
+
+                        if (destIsPersonal is null)
+                            return (Error: (IResult?)Results.NotFound(), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+
+                        // Acquire shared-space advisory lock(s) in ascending spaceId
+                        // order so Shared -> Shared moves never deadlock and serialize
+                        // with POST /restapi/spaces/{id}/leave.
+                        var lockIds = new List<long>(2);
+                        if (!currentSpace.IsPersonal)
+                            lockIds.Add(currentSpace.Id);
+                        if (!destIsPersonal.Value)
+                            lockIds.Add(destinationId);
+                        if (lockIds.Count > 0)
+                            await SplitRules.AcquireSpaceLocksAsync(db, lockIds, ct);
+                    }
+                    else if (!currentSpace.IsPersonal)
+                    {
+                        await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
+                    }
+
+                    HashSet<string> currentMemberIds;
+                    if (currentSpace.IsPersonal)
+                    {
+                        currentMemberIds = new HashSet<string>(StringComparer.Ordinal);
+                    }
+                    else
+                    {
+                        currentMemberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                        if (!currentMemberIds.Contains(userId))
+                            return (Error: (IResult?)Results.NotFound(), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+                    }
+
                     var existing = await db.Bills
                         .Include(b => b.Series)
                         .SingleOrDefaultAsync(b => b.Id == id, ct);
@@ -377,9 +454,6 @@ namespace BillsMinimalApi.Endpoints
                     var paidBefore = existing.Paid;
                     var paidByBefore = existing.PaidByUserId;
 
-                    var currentMemberIds = currentSpace.IsPersonal
-                        ? new HashSet<string>(StringComparer.Ordinal)
-                        : await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
                     var existingSplits = currentSpace.IsPersonal
                         ? new List<string>()
                         : await SplitRules.LoadBillSplitsAsync(db, existing.Id, ct);
@@ -609,7 +683,13 @@ namespace BillsMinimalApi.Endpoints
                     }
 
                     await transaction.CommitAsync(ct);
-                    return (Error: (IResult?)null, Saved: (Bill?)existing, Splits: (List<string>?)targetSplits, Locked: isLocked);
+
+                    var resultIsLocked = !isMoving
+                        && !currentSpace.IsPersonal
+                        && existing.Paid
+                        && SplitRules.IsLockedByFormerMember(currentMemberIds, existing.PaidByUserId, targetSplits);
+
+                    return (Error: (IResult?)null, Saved: (Bill?)existing, Splits: (List<string>?)targetSplits, Locked: resultIsLocked);
                 }, cancellationToken);
 
                 if (putOutcome.Error is not null)
@@ -631,35 +711,73 @@ namespace BillsMinimalApi.Endpoints
             group.MapDelete("/{id:long}", async (
                 long id,
                 AppDbContext db,
+                ICurrentUser currentUser,
                 ICurrentSpace currentSpace,
                 CancellationToken cancellationToken) =>
             {
-                var existing = await db.Bills.SingleOrDefaultAsync(b => b.Id == id, cancellationToken);
-                if (existing is null) return Results.NotFound();
-
-                if (!currentSpace.IsPersonal && existing.Paid)
+                if (currentSpace.IsPersonal)
                 {
-                    var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, cancellationToken);
-                    var splits = await SplitRules.LoadBillSplitsAsync(db, existing.Id, cancellationToken);
-                    if (SplitRules.IsLockedByFormerMember(memberIds, existing.PaidByUserId, splits))
-                        return Results.Conflict(SpaceMessages.LockedByFormerMember);
+                    var existing = await db.Bills.SingleOrDefaultAsync(b => b.Id == id, cancellationToken);
+                    if (existing is null) return Results.NotFound();
+
+                    db.Bills.Remove(existing);
+
+                    // A series with no bill left has nothing to copy the next one
+                    // from, so it has ended.
+                    if (existing.SeriesId is { } seriesId
+                        && !await db.Bills.AnyAsync(b => b.SeriesId == seriesId && b.Id != id, cancellationToken))
+                    {
+                        var series = await db.BillSeries.FindAsync([seriesId], cancellationToken);
+                        if (series is not null)
+                            series.Stopped = true;
+                    }
+
+                    await db.SaveChangesAsync(cancellationToken);
+
+                    return Results.NoContent();
                 }
 
-                db.Bills.Remove(existing);
+                if (currentUser.Id is not { } userId)
+                    return Results.Unauthorized();
 
-                // A series with no bill left has nothing to copy the next one
-                // from, so it has ended.
-                if (existing.SeriesId is { } seriesId
-                    && !await db.Bills.AnyAsync(b => b.SeriesId == seriesId && b.Id != id, cancellationToken))
+                var strategy = db.Database.CreateExecutionStrategy();
+                return await strategy.ExecuteAsync<IResult>(async ct =>
                 {
-                    var series = await db.BillSeries.FindAsync([seriesId], cancellationToken);
-                    if (series is not null)
-                        series.Stopped = true;
-                }
+                    db.ChangeTracker.Clear();
+                    await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
-                await db.SaveChangesAsync(cancellationToken);
+                    await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
 
-                return Results.NoContent();
+                    var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                    if (!memberIds.Contains(userId))
+                        return Results.NotFound();
+
+                    var existing = await db.Bills.SingleOrDefaultAsync(b => b.Id == id, ct);
+                    if (existing is null)
+                        return Results.NotFound();
+
+                    if (existing.Paid)
+                    {
+                        var splits = await SplitRules.LoadBillSplitsAsync(db, existing.Id, ct);
+                        if (SplitRules.IsLockedByFormerMember(memberIds, existing.PaidByUserId, splits))
+                            return Results.Conflict(SpaceMessages.LockedByFormerMember);
+                    }
+
+                    db.Bills.Remove(existing);
+
+                    if (existing.SeriesId is { } seriesId
+                        && !await db.Bills.AnyAsync(b => b.SeriesId == seriesId && b.Id != id, ct))
+                    {
+                        var series = await db.BillSeries.FindAsync([seriesId], ct);
+                        if (series is not null)
+                            series.Stopped = true;
+                    }
+
+                    await db.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.NoContent();
+                }, cancellationToken);
             });
 
             // MAKE A BILL REPEAT, OR CHANGE HOW ITS SERIES REPEATS
@@ -679,98 +797,175 @@ namespace BillsMinimalApi.Endpoints
                 if (currentUser.Id is not { } userId)
                     return Results.Unauthorized();
 
-                var bill = await db.Bills
-                    .Include(b => b.Series)
-                    .SingleOrDefaultAsync(b => b.Id == id, cancellationToken);
-
-                if (bill is null)
-                    return Results.NotFound();
-
-                if (!currentSpace.IsPersonal && bill.IsCardPayment)
-                    return Results.BadRequest(SpaceMessages.NoCardPaymentInShared);
-
                 var schedule = new RepeatSchedule(request.Unit, request.Every);
                 if (!schedule.IsValid())
                     return Results.BadRequest(BillMessages.InvalidSchedule);
 
-                var memberIds = currentSpace.IsPersonal
-                    ? new HashSet<string>(StringComparer.Ordinal)
-                    : await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, cancellationToken);
-
-                string? repeatPayerId = null;
-                if (request.PaysItself)
-                {
-                    var fallbackPayer = bill.Series is { Stopped: false, PaysItself: true } activeSeries
-                        && !string.IsNullOrEmpty(activeSeries.PaidByUserId)
-                        && (currentSpace.IsPersonal || memberIds.Contains(activeSeries.PaidByUserId))
-                        ? activeSeries.PaidByUserId
-                        : userId;
-
-                    var payerRes = SplitRules.ResolvePayer(
-                        memberIds, currentSpace.IsPersonal, request.PaidByUserId, fallbackPayer);
-                    if (payerRes.Error is not null)
-                        return Results.BadRequest(payerRes.Error);
-                    repeatPayerId = payerRes.UserId;
-                }
-
                 var today = UtcDateTime.TodayFrom(time);
 
-                if (bill.Series is { Stopped: false } series)
+                if (currentSpace.IsPersonal)
                 {
-                    if (request.Version != series.Version)
-                        return Results.Conflict(BillMessages.Changed);
+                    var bill = await db.Bills
+                        .Include(b => b.Series)
+                        .SingleOrDefaultAsync(b => b.Id == id, cancellationToken);
 
-                    // The new schedule has to have a date after where the series
-                    // has reached.
-                    if (!schedule.CanFollow(series.LastDueDate))
-                        return Results.BadRequest(BillMessages.TooFarAhead);
+                    if (bill is null)
+                        return Results.NotFound();
 
-                    // EF checks the loaded version in the UPDATE's WHERE, which
-                    // catches a change that lands between this read and the save.
-                    series.Version++;
-                    RepeatingBills.Change(series, schedule, request.PaysItself, today, repeatPayerId);
-                }
-                else
-                {
-                    if (RepeatSchedule.IsTooOld(bill.DueDate, today))
-                        return Results.BadRequest(BillMessages.TooOld);
-
-                    if (!schedule.CanFollow(bill.DueDate))
-                        return Results.BadRequest(BillMessages.TooFarAhead);
-
-                    bill.Series = RepeatingBills.Start(bill, schedule, request.PaysItself, today, repeatPayerId);
-                    bill.Version++;
-                }
-
-                try
-                {
-                    await db.SaveChangesAsync(cancellationToken);
-                }
-                catch (DbUpdateConcurrencyException)
-                {
-                    return Results.Conflict(BillMessages.Changed);
-                }
-
-                var payerNames = await db.DisplayNamesByIdAsync(
-                    [bill.PaidByUserId, bill.Series?.PaidByUserId], cancellationToken);
-
-                List<string>? splits = null;
-                var isLocked = false;
-                if (!currentSpace.IsPersonal)
-                {
-                    splits = await SplitRules.LoadBillSplitsAsync(db, bill.Id, cancellationToken);
-                    if (bill.Paid)
+                    string? repeatPayerId = null;
+                    if (request.PaysItself)
                     {
-                        isLocked = SplitRules.IsLockedByFormerMember(memberIds, bill.PaidByUserId, splits);
+                        var fallbackPayer = bill.Series is { Stopped: false, PaysItself: true } activeSeries
+                            && !string.IsNullOrEmpty(activeSeries.PaidByUserId)
+                            ? activeSeries.PaidByUserId
+                            : userId;
+
+                        var payerRes = SplitRules.ResolvePayer(
+                            new HashSet<string>(StringComparer.Ordinal), isPersonal: true, request.PaidByUserId, fallbackPayer);
+                        if (payerRes.Error is not null)
+                            return Results.BadRequest(payerRes.Error);
+                        repeatPayerId = payerRes.UserId;
                     }
+
+                    if (bill.Series is { Stopped: false } series)
+                    {
+                        if (request.Version != series.Version)
+                            return Results.Conflict(BillMessages.Changed);
+
+                        // The new schedule has to have a date after where the series
+                        // has reached.
+                        if (!schedule.CanFollow(series.LastDueDate))
+                            return Results.BadRequest(BillMessages.TooFarAhead);
+
+                        // EF checks the loaded version in the UPDATE's WHERE, which
+                        // catches a change that lands between this read and the save.
+                        series.Version++;
+                        RepeatingBills.Change(series, schedule, request.PaysItself, today, repeatPayerId);
+                    }
+                    else
+                    {
+                        if (RepeatSchedule.IsTooOld(bill.DueDate, today))
+                            return Results.BadRequest(BillMessages.TooOld);
+
+                        if (!schedule.CanFollow(bill.DueDate))
+                            return Results.BadRequest(BillMessages.TooFarAhead);
+
+                        bill.Series = RepeatingBills.Start(bill, schedule, request.PaysItself, today, repeatPayerId);
+                        bill.Version++;
+                    }
+
+                    try
+                    {
+                        await db.SaveChangesAsync(cancellationToken);
+                    }
+                    catch (DbUpdateConcurrencyException)
+                    {
+                        return Results.Conflict(BillMessages.Changed);
+                    }
+
+                    var personalPayerNames = await db.DisplayNamesByIdAsync(
+                        [bill.PaidByUserId, bill.Series?.PaidByUserId], cancellationToken);
+
+                    return Results.Ok(BillMapper.ToDto(
+                        bill,
+                        LookupName(personalPayerNames, bill.PaidByUserId),
+                        LookupName(personalPayerNames, bill.Series?.PaidByUserId),
+                        splitUserIds: null,
+                        isLockedByFormerMember: false));
                 }
+
+                var strategy = db.Database.CreateExecutionStrategy();
+                var repeatOutcome = await strategy.ExecuteAsync(async ct =>
+                {
+                    db.ChangeTracker.Clear();
+                    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                    await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
+
+                    var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                    if (!memberIds.Contains(userId))
+                        return (Error: (IResult?)Results.NotFound(), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+
+                    var bill = await db.Bills
+                        .Include(b => b.Series)
+                        .SingleOrDefaultAsync(b => b.Id == id, ct);
+
+                    if (bill is null)
+                        return (Error: (IResult?)Results.NotFound(), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+
+                    if (bill.IsCardPayment)
+                        return (Error: (IResult?)Results.BadRequest(SpaceMessages.NoCardPaymentInShared), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+
+                    string? repeatPayerId = null;
+                    if (request.PaysItself)
+                    {
+                        var fallbackPayer = bill.Series is { Stopped: false, PaysItself: true } activeSeries
+                            && !string.IsNullOrEmpty(activeSeries.PaidByUserId)
+                            && memberIds.Contains(activeSeries.PaidByUserId)
+                            ? activeSeries.PaidByUserId
+                            : userId;
+
+                        var payerRes = SplitRules.ResolvePayer(
+                            memberIds, isPersonal: false, request.PaidByUserId, fallbackPayer);
+                        if (payerRes.Error is not null)
+                            return (Error: (IResult?)Results.BadRequest(payerRes.Error), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+                        repeatPayerId = payerRes.UserId;
+                    }
+
+                    if (bill.Series is { Stopped: false } series)
+                    {
+                        if (request.Version != series.Version)
+                            return (Error: (IResult?)Results.Conflict(BillMessages.Changed), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+
+                        if (!schedule.CanFollow(series.LastDueDate))
+                            return (Error: (IResult?)Results.BadRequest(BillMessages.TooFarAhead), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+
+                        series.Version++;
+                        RepeatingBills.Change(series, schedule, request.PaysItself, today, repeatPayerId);
+                    }
+                    else
+                    {
+                        if (RepeatSchedule.IsTooOld(bill.DueDate, today))
+                            return (Error: (IResult?)Results.BadRequest(BillMessages.TooOld), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+
+                        if (!schedule.CanFollow(bill.DueDate))
+                            return (Error: (IResult?)Results.BadRequest(BillMessages.TooFarAhead), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+
+                        bill.Series = RepeatingBills.Start(bill, schedule, request.PaysItself, today, repeatPayerId);
+                        bill.Version++;
+                    }
+
+                    try
+                    {
+                        await db.SaveChangesAsync(ct);
+                    }
+                    catch (DbUpdateConcurrencyException)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return (Error: (IResult?)Results.Conflict(BillMessages.Changed), Saved: (Bill?)null, Splits: (List<string>?)null, Locked: false);
+                    }
+
+                    var splits = await SplitRules.LoadBillSplitsAsync(db, bill.Id, ct);
+                    var isLocked = bill.Paid
+                        && SplitRules.IsLockedByFormerMember(memberIds, bill.PaidByUserId, splits);
+
+                    await transaction.CommitAsync(ct);
+                    return (Error: (IResult?)null, Saved: (Bill?)bill, Splits: (List<string>?)splits, Locked: isLocked);
+                }, cancellationToken);
+
+                if (repeatOutcome.Error is not null)
+                    return repeatOutcome.Error;
+
+                var savedBill = repeatOutcome.Saved!;
+                var payerNames = await db.DisplayNamesByIdAsync(
+                    [savedBill.PaidByUserId, savedBill.Series?.PaidByUserId], cancellationToken);
 
                 return Results.Ok(BillMapper.ToDto(
-                    bill,
-                    LookupName(payerNames, bill.PaidByUserId),
-                    LookupName(payerNames, bill.Series?.PaidByUserId),
-                    splits,
-                    isLocked));
+                    savedBill,
+                    LookupName(payerNames, savedBill.PaidByUserId),
+                    LookupName(payerNames, savedBill.Series?.PaidByUserId),
+                    repeatOutcome.Splits,
+                    repeatOutcome.Locked));
             });
 
             // STOP REPEATING
@@ -779,39 +974,98 @@ namespace BillsMinimalApi.Endpoints
             // Paid and late ones are history and stay. An unpaid bill has no
             // expense, so nothing of the ledger changes. Stopping a bill that
             // doesn't repeat is not an error: there is simply nothing to stop.
-            group.MapDelete("/{id:long}/repeat", async (long id, AppDbContext db, TimeProvider time) =>
+            group.MapDelete("/{id:long}/repeat", async (
+                long id,
+                AppDbContext db,
+                ICurrentUser currentUser,
+                ICurrentSpace currentSpace,
+                TimeProvider time,
+                CancellationToken cancellationToken) =>
             {
-                var bill = await db.Bills
-                    .Include(b => b.Series)
-                    .SingleOrDefaultAsync(b => b.Id == id);
-
-                if (bill is null)
-                    return Results.NotFound();
-
-                if (bill.Series is { Stopped: false } series)
+                if (currentSpace.IsPersonal)
                 {
-                    var today = UtcDateTime.TodayFrom(time);
+                    var bill = await db.Bills
+                        .Include(b => b.Series)
+                        .SingleOrDefaultAsync(b => b.Id == id, cancellationToken);
 
-                    series.Stopped = true;
-                    series.Version++;
+                    if (bill is null)
+                        return Results.NotFound();
 
-                    var ahead = await db.Bills
-                        .Where(b => b.SeriesId == series.Id && !b.Paid && b.DueDate > today)
-                        .ToListAsync();
-
-                    db.Bills.RemoveRange(ahead);
-
-                    try
+                    if (bill.Series is { Stopped: false } series)
                     {
-                        await db.SaveChangesAsync();
+                        var today = UtcDateTime.TodayFrom(time);
+
+                        series.Stopped = true;
+                        series.Version++;
+
+                        var ahead = await db.Bills
+                            .Where(b => b.SeriesId == series.Id && !b.Paid && b.DueDate > today)
+                            .ToListAsync(cancellationToken);
+
+                        db.Bills.RemoveRange(ahead);
+
+                        try
+                        {
+                            await db.SaveChangesAsync(cancellationToken);
+                        }
+                        catch (DbUpdateConcurrencyException)
+                        {
+                            return Results.Conflict(BillMessages.Changed);
+                        }
                     }
-                    catch (DbUpdateConcurrencyException)
-                    {
-                        return Results.Conflict(BillMessages.Changed);
-                    }
+
+                    return Results.NoContent();
                 }
 
-                return Results.NoContent();
+                if (currentUser.Id is not { } userId)
+                    return Results.Unauthorized();
+
+                var strategy = db.Database.CreateExecutionStrategy();
+                return await strategy.ExecuteAsync<IResult>(async ct =>
+                {
+                    db.ChangeTracker.Clear();
+                    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                    await SplitRules.AcquireSpaceLockAsync(db, currentSpace.Id, ct);
+
+                    var memberIds = await SplitRules.LoadMemberIdsAsync(db, currentSpace.Id, ct);
+                    if (!memberIds.Contains(userId))
+                        return Results.NotFound();
+
+                    var bill = await db.Bills
+                        .Include(b => b.Series)
+                        .SingleOrDefaultAsync(b => b.Id == id, ct);
+
+                    if (bill is null)
+                        return Results.NotFound();
+
+                    if (bill.Series is { Stopped: false } series)
+                    {
+                        var today = UtcDateTime.TodayFrom(time);
+
+                        series.Stopped = true;
+                        series.Version++;
+
+                        var ahead = await db.Bills
+                            .Where(b => b.SeriesId == series.Id && !b.Paid && b.DueDate > today)
+                            .ToListAsync(ct);
+
+                        db.Bills.RemoveRange(ahead);
+
+                        try
+                        {
+                            await db.SaveChangesAsync(ct);
+                        }
+                        catch (DbUpdateConcurrencyException)
+                        {
+                            await transaction.RollbackAsync(ct);
+                            return Results.Conflict(BillMessages.Changed);
+                        }
+                    }
+
+                    await transaction.CommitAsync(ct);
+                    return Results.NoContent();
+                }, cancellationToken);
             });
         }
     }

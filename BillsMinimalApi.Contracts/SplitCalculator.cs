@@ -80,6 +80,7 @@ public static class BalanceCalculator
 
         foreach (var expense in expenses)
         {
+            ArgumentException.ThrowIfNullOrWhiteSpace(expense.PaidByUserId);
             var shares = SplitCalculator.Divide(expense.Total, expense.SplitUserIds);
             decimal roundedTotal = decimal.Round(expense.Total, 2, MidpointRounding.AwayFromZero);
             Add(net, expense.PaidByUserId, roundedTotal);
@@ -91,6 +92,8 @@ public static class BalanceCalculator
 
         foreach (var settlement in settlements)
         {
+            ArgumentException.ThrowIfNullOrWhiteSpace(settlement.FromUserId);
+            ArgumentException.ThrowIfNullOrWhiteSpace(settlement.ToUserId);
             decimal amount = decimal.Round(settlement.Amount, 2, MidpointRounding.AwayFromZero);
             if (amount <= 0m)
             {

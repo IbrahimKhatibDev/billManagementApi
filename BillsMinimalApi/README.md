@@ -1082,11 +1082,12 @@ A bill also carries `chargedToCard`. It cannot be set together with
 so both `POST` and `PUT` answer **400** if a request ticks the two.
 
 **`POST /restapi/BillDtos` with `repeat`** creates the bill and starts a series
-from it in one write. Only `unit`, `every` and `paysItself` are read; the other
-two are ignored.
+from it in one write. Only `unit`, `every`, `paysItself`, and (when `paysItself`
+is true) `paidByUserId` are read; the other three (`paidByName`, `nextDueDate`,
+and `version`) are ignored.
 
 **`PUT /restapi/BillDtos/{id}/repeat`** takes a `RepeatRequest` — `unit`, `every`,
-`paysItself` and `version` — and answers the bill. What it does depends on the
+`paysItself`, optional `paidByUserId`, and `version` — and answers the bill. What it does depends on the
 bill:
 
 - A bill in no series, or in one that has stopped, starts a new series from
@@ -1104,7 +1105,7 @@ expense, so the ledger does not change. Stopping a bill that does not repeat is
 not an error: it answers **204** and does nothing.
 
 **Catch-up.** There is no background job. An endpoint filter runs before every
-`GET` under `/restapi/BillDtos` and `/restapi/expenses`, so the Bills page, the
+`GET` under `/restapi/BillDtos`, `/restapi/expenses`, and `/restapi/balances`, so the Bills page, the
 dashboard, Spending and Reports all see repeating bills up to date. Most reads
 find nothing to do, and one query is all they cost. When there is work, it runs in
 one transaction, behind `pg_advisory_xact_lock` keyed on the space
@@ -1262,9 +1263,11 @@ amount or file name.
 
 - **Leave-space guards & departure cleanup.** `POST /restapi/spaces/{id}/leave`
   acquires `pg_advisory_xact_lock(hashtext('space:{id}'))` (shared with
-  `POST /restapi/invites/{token}/join`, `POST /restapi/settlements`, and
-  `DELETE /restapi/settlements/{id}`) so concurrent leaves, joins, or
-  settlements serialize per space. When the caller is the last member, it
+  `POST /restapi/invites/{token}/join`, `POST /restapi/settlements`,
+  `DELETE /restapi/settlements/{id}`, shared-space bill and expense writes,
+  repeating catch-up, and bank imports touching shared spaces) so concurrent
+  leaves, joins, settlements, and shared financial writes serialize per space.
+  When the caller is the last member, it
   returns **409** with `LeaveSpaceConflict` (`billCount`, `expenseCount`,
   `message`) unless `{"confirmDelete": true}` is sent, which deletes the space
   and cascades to its bills, series, expenses, photos, settlements, and invites.
@@ -1357,12 +1360,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-1,289 tests across two projects, split by what they need to run:
+1,291 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 824 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 465 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 825 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 466 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1389,7 +1392,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-465 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+466 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their

@@ -17,7 +17,7 @@ namespace BillsFrontEndBlazor.Services
         public string ToMessage(string fallback) => Message ?? Status switch
         {
             HttpStatusCode.Unauthorized => "Your session has expired. Reload the page to sign in again.",
-            HttpStatusCode.Conflict => SpaceMessages.LockedByFormerMember,
+            HttpStatusCode.Conflict => fallback,
             HttpStatusCode.NotFound => "That space or settlement could not be found.",
             HttpStatusCode.BadRequest => fallback,
             _ => fallback,

@@ -576,8 +576,10 @@ public sealed class BalanceAndSettlementTests(PostgresApiFixture fixture) : ApiT
 
         Assert.False(bobSeries.PaysItself);
         Assert.Null(bobSeries.PaidByUserId);
+        Assert.Equal(2, bobSeries.Version);
         Assert.True(aliceSeries.PaysItself);
         Assert.Equal(alice.Id, aliceSeries.PaidByUserId);
+        Assert.Equal(1, aliceSeries.Version);
 
         // 6. Advance clock past Dec 10: Fiber (Bob's former autopay) is NOT auto-paid, and its generated Jan bill splits [Alice, Carol].
         Fixture.Clock.Set(D(2026, 12, 11));
@@ -781,5 +783,76 @@ public sealed class BalanceAndSettlementTests(PostgresApiFixture fixture) : ApiT
                 allLogs,
                 e => e.Message.Contains(secret, StringComparison.OrdinalIgnoreCase));
         }
+    }
+
+    [Fact]
+    public async Task Concurrent_shared_write_and_leave_serialize_and_opposite_shared_moves_do_not_deadlock()
+    {
+        // 1. Concurrent expense create (splitting with Bob) + Bob leaving must serialize:
+        //    never both 201 and 204 (which would leave Bob departed with a non-zero balance).
+        for (var i = 0; i < 4; i++)
+        {
+            var (aliceClient, alice) = await RegisterFreshAsync($"Alice{i}");
+            var (bobClient, bob) = await RegisterFreshAsync($"Bob{i}");
+            var space = await CreateSharedSpaceAsync($"Home{i}", aliceClient, bobClient);
+            using var spaceA = Fixture.WithSpace(aliceClient, space.Id);
+
+            var createTask = spaceA.PostAsJsonAsync(Routes.Expenses, new ExpenseDto
+            {
+                Merchant = "Shared Dinner",
+                Date = D(2026, 12, 10),
+                Total = 60.00m,
+                Category = SpendingCategory.Dining,
+                Paid = true,
+                PaidByUserId = alice.Id,
+                SplitUserIds = [alice.Id, bob.Id],
+            });
+            var leaveTask = bobClient.PostAsync($"{SpacesRoute}/{space.Id}/leave", content: null);
+
+            await Task.WhenAll(createTask, leaveTask);
+            var createResp = await createTask;
+            var leaveResp = await leaveTask;
+
+            Assert.False(
+                createResp.StatusCode == HttpStatusCode.Created && leaveResp.StatusCode == HttpStatusCode.NoContent,
+                "Both shared expense creation and member leave succeeded concurrently.");
+
+            if (createResp.StatusCode == HttpStatusCode.Created)
+            {
+                Assert.Equal(HttpStatusCode.Conflict, leaveResp.StatusCode);
+            }
+            else
+            {
+                Assert.Equal(HttpStatusCode.BadRequest, createResp.StatusCode);
+                Assert.Equal(HttpStatusCode.NoContent, leaveResp.StatusCode);
+            }
+        }
+
+        // 2. Concurrent opposite-direction Shared <-> Shared moves acquire locks in ascending
+        //    spaceId order and complete cleanly without deadlocking.
+        var (ownerClient, _) = await RegisterFreshAsync("Mover");
+        var (partnerClient, _) = await RegisterFreshAsync("Partner");
+        var spaceOne = await CreateSharedSpaceAsync("Alpha", ownerClient, partnerClient);
+        var spaceTwo = await CreateSharedSpaceAsync("Beta", ownerClient, partnerClient);
+        using var oneClient = Fixture.WithSpace(ownerClient, spaceOne.Id);
+        using var twoClient = Fixture.WithSpace(ownerClient, spaceTwo.Id);
+
+        var expInOne = await Fixture.CreateExpenseAsync("FromAlpha", 40.00m, D(2026, 12, 11), client: oneClient);
+        var expInTwo = await Fixture.CreateExpenseAsync("FromBeta", 50.00m, D(2026, 12, 11), client: twoClient);
+        var billInOne = await Fixture.CreateBillAsync("BillAlpha", 80.00m, paid: true, dueDate: D(2026, 12, 12), client: oneClient);
+        var billInTwo = await Fixture.CreateBillAsync("BillBeta", 90.00m, paid: true, dueDate: D(2026, 12, 12), client: twoClient);
+
+        expInOne.TargetSpaceId = spaceTwo.Id;
+        expInTwo.TargetSpaceId = spaceOne.Id;
+        billInOne.TargetSpaceId = spaceTwo.Id;
+        billInTwo.TargetSpaceId = spaceOne.Id;
+
+        var moveResults = await Task.WhenAll(
+            oneClient.PutAsJsonAsync($"{Routes.Expenses}/{expInOne.Id}", expInOne),
+            twoClient.PutAsJsonAsync($"{Routes.Expenses}/{expInTwo.Id}", expInTwo),
+            oneClient.PutAsJsonAsync($"{Routes.Bills}/{billInOne.Id}", billInOne),
+            twoClient.PutAsJsonAsync($"{Routes.Bills}/{billInTwo.Id}", billInTwo));
+
+        Assert.All(moveResults, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
     }
 }
