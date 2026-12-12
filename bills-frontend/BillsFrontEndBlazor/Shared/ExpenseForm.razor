@@ -345,7 +345,9 @@
 
     private bool CanMove =>
         SpaceState.IsPersonal
-        || string.Equals(Model.PaidByUserId, SpaceState.Me?.Id, StringComparison.Ordinal);
+        || (Model.PaidByUserId is not null
+            && SpaceState.Me?.Id is { } meId
+            && string.Equals(Model.PaidByUserId, meId, StringComparison.Ordinal));
 
     protected override void OnParametersSet()
     {

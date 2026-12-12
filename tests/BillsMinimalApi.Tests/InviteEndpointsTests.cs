@@ -240,6 +240,19 @@ public sealed class InviteEndpointsTests : ApiTestBase
         });
         Assert.Equal(day, dbInvite.UsedAt);
         Assert.Equal(Fixture.OtherOwnerId, dbInvite.UsedByUserId);
+        Assert.Null(dbInvite.CancelledAt);
+
+        // Cancelling an already-used invite returns 204 without stamping CancelledAt.
+        var cancelUsed = await Client.DeleteAsync($"{SpacesRoute}/{space.Id}/invites/{invite.Id}");
+        Assert.Equal(HttpStatusCode.NoContent, cancelUsed.StatusCode);
+
+        var dbInviteAfterCancel = await Fixture.ExecuteInScopeAsync(async sp =>
+        {
+            var db = sp.GetRequiredService<AppDbContext>();
+            return await db.SpaceInvites.AsNoTracking().SingleAsync(i => i.Id == invite.Id);
+        });
+        Assert.Equal(day, dbInviteAfterCancel.UsedAt);
+        Assert.Null(dbInviteAfterCancel.CancelledAt);
 
         var activeInvites = (await Client.GetFromJsonAsync<List<SpaceInviteDto>>($"{SpacesRoute}/{space.Id}/invites"))!;
         Assert.Empty(activeInvites);

@@ -20,8 +20,8 @@ public sealed class ImportRefusedException(bool accountNotFound)
 
 /// <summary>
 /// Saves one import: each row's decision, and a bank row for each, in one
-/// transaction under the per-user advisory lock catch-up takes. Each row's
-/// fingerprint is computed here, never taken from the request.
+/// transaction under a per-user advisory lock. Each row's fingerprint is
+/// computed here, never taken from the request.
 /// </summary>
 public static class BankImporter
 {
@@ -108,8 +108,8 @@ public static class BankImporter
 
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
-            // The lock catch-up takes. One import per user at a time, and none
-            // while catch-up is making or paying bills.
+            // One import per user at a time; concurrent edits or catch-up writes to
+            // matched rows are caught by the Version concurrency check on SaveChanges.
             await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(hashtext({ownerId}))", ct);
 
             var account = await db.BankAccounts.SingleOrDefaultAsync(a => a.Id == request.AccountId, ct)

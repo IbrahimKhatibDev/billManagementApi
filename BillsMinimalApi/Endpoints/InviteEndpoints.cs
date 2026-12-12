@@ -33,7 +33,7 @@ public static class InviteEndpoints
             var expiresAt = now.AddDays(SpaceLimits.InviteLifetimeDays);
             var (rawToken, tokenHash) = InviteTokens.Generate();
             var strategy = db.Database.CreateExecutionStrategy();
-            var lockKey = $"space:{id}";
+            var lockKey = FormattableString.Invariant($"space:{id}");
 
             var outcome = await strategy.ExecuteAsync(async ct =>
             {
@@ -160,7 +160,7 @@ public static class InviteEndpoints
             if (invite is null)
                 return Results.NotFound();
 
-            if (invite.CancelledAt is null)
+            if (invite.CancelledAt is null && invite.UsedAt is null)
             {
                 invite.CancelledAt = time.GetUtcNow().UtcDateTime;
                 await db.SaveChangesAsync(cancellationToken);
@@ -261,7 +261,7 @@ public static class InviteEndpoints
                     return (Result: InvalidInvite(), JoinedSpaceId: (long?)null, InviteId: (long?)null);
 
                 // Serialise with last-member leave and concurrent joins on the same space.
-                var lockKey = $"space:{initialSpaceId.Value}";
+                var lockKey = FormattableString.Invariant($"space:{initialSpaceId.Value}");
                 await db.Database.ExecuteSqlAsync(
                     $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))",
                     ct);

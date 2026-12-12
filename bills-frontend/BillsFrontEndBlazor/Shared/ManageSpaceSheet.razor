@@ -178,11 +178,7 @@
                             <button type="button"
                                     class="btn btn-outline-danger leave-btn"
                                     disabled="@_busy"
-                                    @onclick="StartLeaveAsync">
-                                @if (_leaving)
-                                {
-                                    <span class="spinner-border spinner-border-sm me-1" role="status"></span>
-                                }
+                                    @onclick="StartLeave">
                                 Leave space
                             </button>
                         }
@@ -190,7 +186,14 @@
                         {
                             <div class="leave-confirm">
                                 <p class="mb-3">
-                                    Leave <strong>@space.Name</strong>? Your past entries stay in the space.
+                                    @if (space.Members.Count <= 1)
+                                    {
+                                        @:Leave <strong>@space.Name</strong>? As the last member, leaving may delete the space and its entries.
+                                    }
+                                    else
+                                    {
+                                        @:Leave <strong>@space.Name</strong>? Your past entries stay in the space.
+                                    }
                                 </p>
                                 <div class="leave-confirm-buttons">
                                     <button type="button" class="btn btn-secondary" disabled="@_busy"
@@ -282,8 +285,16 @@
 
     private async Task InitializeForActiveSpaceAsync()
     {
+        if (CurrentSpace is { } initial)
+        {
+            _name = initial.Name;
+        }
+
+        await SpaceState.RefreshAsync(JS);
+
         if (CurrentSpace is not { } space)
         {
+            await OnClose.InvokeAsync();
             return;
         }
 
@@ -461,57 +472,16 @@
         }
     }
 
-    private async Task StartLeaveAsync()
+    private void StartLeave()
     {
-        if (_busy || CurrentSpace is not { } space)
+        if (_busy || CurrentSpace is null)
         {
             return;
         }
 
         _error = null;
-
-        if (space.Members.Count > 1)
-        {
-            _leaveState = LeavePrompt.Regular;
-            return;
-        }
-
-        // Last member: ask the server without confirmDelete to obtain exact
-        // bill/expense counts (409 LeaveSpaceConflict) without deleting anything.
-        _leaving = true;
-        try
-        {
-            var spaceName = space.Name;
-            var result = await SpaceService.LeaveSpaceAsync(space.Id, confirmDelete: false);
-
-            if (result.RequiresDeleteConfirmation)
-            {
-                _deleteConflict = result.Conflict;
-                _leaveState = LeavePrompt.LastMember;
-                return;
-            }
-
-            if (result.Success)
-            {
-                await SpaceState.RefreshAsync(JS);
-                Toasts.ShowSuccess($"Left {spaceName}");
-                await OnClose.InvokeAsync();
-                return;
-            }
-
-            if (result.IsNotFound)
-            {
-                await SpaceState.RefreshAsync(JS);
-                await OnClose.InvokeAsync();
-                return;
-            }
-
-            _error = result.ToMessage();
-        }
-        finally
-        {
-            _leaving = false;
-        }
+        _deleteConflict = null;
+        _leaveState = LeavePrompt.Regular;
     }
 
     private void CancelLeave()

@@ -169,7 +169,9 @@
     private bool CanMove =>
         SpaceState.IsPersonal
         || !Bill.Paid
-        || string.Equals(Bill.PaidByUserId, SpaceState.Me?.Id, StringComparison.Ordinal);
+        || (Bill.PaidByUserId is not null
+            && SpaceState.Me?.Id is { } meId
+            && string.Equals(Bill.PaidByUserId, meId, StringComparison.Ordinal));
 
     private bool SpaceDisabled => Busy || !CanMove || _schedule is not null;
 

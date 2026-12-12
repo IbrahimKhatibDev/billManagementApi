@@ -125,7 +125,6 @@ public static class SpaceEndpoints
             RenameSpaceRequest request,
             AppDbContext db,
             ICurrentUser currentUser,
-            TimeProvider time,
             CancellationToken cancellationToken) =>
         {
             if (currentUser.Id is not { } userId)
@@ -148,7 +147,6 @@ public static class SpaceEndpoints
                 return Results.BadRequest(problem);
 
             space.Name = name;
-            space.UpdateTime = time.GetUtcNow().UtcDateTime;
 
             db.Entry(space).Property(s => s.Version).OriginalValue = request.Version;
             space.Version = request.Version + 1;
@@ -180,7 +178,7 @@ public static class SpaceEndpoints
 
             var confirmDelete = request?.ConfirmDelete ?? false;
             var strategy = db.Database.CreateExecutionStrategy();
-            var lockKey = $"space:{id}";
+            var lockKey = FormattableString.Invariant($"space:{id}");
 
             return await strategy.ExecuteAsync(async ct =>
             {

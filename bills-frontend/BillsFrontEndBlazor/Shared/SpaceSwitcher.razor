@@ -36,7 +36,7 @@
                     @if (!SpaceState.Loaded && SpaceState.Spaces.Count == 0)
                     {
                         <div class="space-empty">
-                            @if (_retrying)
+                            @if (SpaceState.IsLoading || _retrying)
                             {
                                 <p class="mb-0 text-body-secondary" role="status">
                                     <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>

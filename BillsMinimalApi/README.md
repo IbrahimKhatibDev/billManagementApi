@@ -378,10 +378,11 @@ gives it the 25 generated bills and about 30 generated purchases. The credential
 deployed demo nobody can get into is a link, not a demo. It is an ordinary
 account with no elevated rights, holding nothing but fake data.
 
-The seeder queries with `IgnoreQueryFilters()` and scopes to the demo user by
-hand, which is worth knowing if you touch it. Startup is not a request, so
-`ICurrentUser.Id` is null and the ownership filter would match nothing — leaving
-"are there any bills?" permanently false and reseeding 25 rows on every boot.
+The seeder queries with `IgnoreQueryFilters()` and scopes to the demo user's
+Personal space by hand, which is worth knowing if you touch it. Startup is not a
+request, so `ICurrentSpace.Id` is 0 and the space filter would match nothing —
+leaving "are there any bills?" permanently false and reseeding 25 rows on every
+boot.
 
 ## Endpoints
 
@@ -429,9 +430,11 @@ to Personal), answer **400** if the header is malformed, and answer **404** for
 a space you do not belong to or an item in another space, rather than 403. See
 [Scoping is a property of the model](#scoping-is-a-property-of-the-model).
 
-Every row except `/health/live` can also answer **429**; the two `/auth` rows
-have a far tighter budget than the rest, and `/health/ready` has a generous one
-that nothing else can spend. See [Rate limiting](#rate-limiting).
+Every row except `/health/live` can also answer **429**; `RateLimiting:Auth`
+gives `/auth/register`, `/auth/login`, and invite token preview/join
+(`/restapi/invites/{token}` and `/restapi/invites/{token}/join`) a far tighter
+budget than the rest, and `/health/ready` has a generous one that nothing else
+can spend. See [Rate limiting](#rate-limiting).
 
 `BillsMinimalApi.http` has a ready-made request for each of these.
 
@@ -977,10 +980,10 @@ the receipt said.
 `docker-compose.yml` passes `ANTHROPIC_API_KEY` through from your shell.
 
 **Storage.** `ReceiptPhotos` holds the bytes (`bytea`), the content type, a
-position from 1 to 4 that is unique within the expense, and the owner, stamped
-and filtered exactly as an expense's is. It is its own entity rather than part
-of `Expense`, so reading expenses never loads an image, and it is deleted with
-its expense.
+position from 1 to 4 that is unique within the expense, and its space
+(`SpaceId`), stamped and filtered exactly as an expense's is. It is its own
+entity rather than part of `Expense`, so reading expenses never loads an image,
+and it is deleted with its expense.
 
 #### Categories
 

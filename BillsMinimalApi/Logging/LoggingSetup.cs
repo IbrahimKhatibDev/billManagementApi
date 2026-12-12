@@ -90,6 +90,11 @@ public static class LoggingSetup
 
         var rest = path.AsSpan(InvitePathPrefix.Length);
         var delimiterIndex = rest.IndexOfAny('/', '?');
+        if (delimiterIndex == 0)
+        {
+            return path;
+        }
+
         var suffix = delimiterIndex < 0 ? ReadOnlySpan<char>.Empty : rest[delimiterIndex..];
 
         return string.Concat(InvitePathPrefix, "{token}", suffix);

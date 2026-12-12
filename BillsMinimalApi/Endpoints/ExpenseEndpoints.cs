@@ -3,6 +3,7 @@ using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.Mappers;
+using BillsMinimalApi.Models;
 using BillsMinimalApi.Queries;
 using BillsMinimalApi.Repeating;
 using Microsoft.EntityFrameworkCore;
@@ -194,20 +195,20 @@ public static class ExpenseEndpoints
             var destinationId = dto.TargetSpaceId!.Value;
             var strategy = db.Database.CreateExecutionStrategy();
 
-            return await strategy.ExecuteAsync(async ct =>
+            var outcome = await strategy.ExecuteAsync(async ct =>
             {
                 db.ChangeTracker.Clear();
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
                 var existing = await db.Expenses.SingleOrDefaultAsync(e => e.Id == id, ct);
                 if (existing is null)
-                    return Results.NotFound();
+                    return (Error: (IResult?)Results.NotFound(), Moved: (Expense?)null);
 
                 if (existing.BillId is not null)
-                    return Results.Conflict(FromBillMessage);
+                    return (Error: (IResult?)Results.Conflict(FromBillMessage), Moved: (Expense?)null);
 
                 if (currentUser.Id is not { } userId)
-                    return Results.Unauthorized();
+                    return (Error: (IResult?)Results.Unauthorized(), Moved: (Expense?)null);
 
                 var targetSpace = await (
                     from m in db.SpaceMembers.AsNoTracking()
@@ -217,12 +218,14 @@ public static class ExpenseEndpoints
                 ).SingleOrDefaultAsync(ct);
 
                 if (targetSpace is null)
-                    return Results.NotFound();
+                    return (Error: (IResult?)Results.NotFound(), Moved: (Expense?)null);
 
                 if (!currentSpace.IsPersonal && existing.PaidByUserId != userId)
-                    return Results.Problem(
-                        SpaceMessages.OnlyPayerCanMoveOut,
-                        statusCode: StatusCodes.Status403Forbidden);
+                    return (
+                        Error: (IResult?)Results.Problem(
+                            SpaceMessages.OnlyPayerCanMoveOut,
+                            statusCode: StatusCodes.Status403Forbidden),
+                        Moved: (Expense?)null);
 
                 ExpenseMapper.ApplyEditableFields(dto, existing);
                 existing.SpaceId = targetSpace.Id;
@@ -241,7 +244,9 @@ public static class ExpenseEndpoints
                 catch (DbUpdateConcurrencyException)
                 {
                     await transaction.RollbackAsync(ct);
-                    return Results.Conflict("The data has changed since your last read.");
+                    return (
+                        Error: (IResult?)Results.Conflict("The data has changed since your last read."),
+                        Moved: (Expense?)null);
                 }
 
                 // Move all receipt photos without loading image bytes. The global
@@ -251,19 +256,26 @@ public static class ExpenseEndpoints
                     .ExecuteUpdateAsync(s => s.SetProperty(p => p.SpaceId, targetSpace.Id), ct);
 
                 await transaction.CommitAsync(ct);
-
-                // Read photo ids past the source-space filter now that they live in targetSpace.Id.
-                var photoIds = await db.ReceiptPhotos
-                    .IgnoreQueryFilters()
-                    .AsNoTracking()
-                    .Where(p => p.ExpenseId == id && p.SpaceId == targetSpace.Id)
-                    .OrderBy(p => p.Position)
-                    .Select(p => p.Id)
-                    .ToArrayAsync(ct);
-
-                var paidByName = await db.DisplayNameOfAsync(existing.PaidByUserId, ct);
-                return Results.Ok(ExpenseMapper.ToDto(existing, photoIds, paidByName));
+                return (Error: (IResult?)null, Moved: (Expense?)existing);
             }, cancellationToken);
+
+            if (outcome.Error is not null)
+                return outcome.Error;
+
+            var moved = outcome.Moved!;
+
+            // Read photo ids and payer display name outside the execution strategy
+            // so a transient post-commit read fault cannot replay the move transaction.
+            var photoIds = await db.ReceiptPhotos
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(p => p.ExpenseId == id && p.SpaceId == moved.SpaceId)
+                .OrderBy(p => p.Position)
+                .Select(p => p.Id)
+                .ToArrayAsync(cancellationToken);
+
+            var paidByName = await db.DisplayNameOfAsync(moved.PaidByUserId, cancellationToken);
+            return Results.Ok(ExpenseMapper.ToDto(moved, photoIds, paidByName));
         });
 
         // PUT THE DATE

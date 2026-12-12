@@ -107,7 +107,7 @@ public static class RepeatingBills
         // start. Running the whole unit through it means a transient failure
         // replays it from the top — hence the clear at the start of each try.
         var strategy = db.Database.CreateExecutionStrategy();
-        var lockKey = $"space:{spaceId}";
+        var lockKey = FormattableString.Invariant($"space:{spaceId}");
 
         await strategy.ExecuteAsync(async ct =>
         {

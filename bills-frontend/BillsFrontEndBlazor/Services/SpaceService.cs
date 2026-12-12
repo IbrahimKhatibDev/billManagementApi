@@ -46,9 +46,11 @@ namespace BillsFrontEndBlazor.Services
 
     /// <summary>
     /// Calls the API's <c>/auth/me</c>, <c>/restapi/spaces</c>, and
-    /// <c>/restapi/invites</c> endpoints. Shaped like <see cref="ImportService"/>:
-    /// bearer token attached once per instance, and every failure returns a
-    /// structured result instead of throwing out of a Blazor event handler.
+    /// <c>/restapi/invites</c> endpoints. Attaches the bearer token per request
+    /// (never mutating shared <see cref="HttpClient.DefaultRequestHeaders"/> so
+    /// concurrent calls like <c>Task.WhenAll(GetMeAsync(), GetSpacesAsync())</c>
+    /// stay race-free), and every failure returns a structured result instead
+    /// of throwing out of a Blazor event handler.
     /// </summary>
     public class SpaceService
     {
@@ -58,7 +60,6 @@ namespace BillsFrontEndBlazor.Services
 
         private readonly HttpClient _http;
         private readonly ApiTokenAccessor _tokens;
-        private bool _tokenAttached;
 
         public SpaceService(HttpClient http, ApiTokenAccessor tokens)
         {
@@ -66,32 +67,32 @@ namespace BillsFrontEndBlazor.Services
             _tokens = tokens;
         }
 
-        private async Task AuthorizeAsync()
+        private async Task<HttpRequestMessage> CreateRequestAsync(
+            HttpMethod method,
+            string url,
+            HttpContent? content = null)
         {
-            if (_tokenAttached)
-            {
-                return;
-            }
+            var request = new HttpRequestMessage(method, url) { Content = content };
 
             if (await _tokens.GetTokenAsync() is { Length: > 0 } token)
             {
-                _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
 
-            _tokenAttached = true;
+            return request;
         }
 
         public Task<SpaceResult<MeDto>> GetMeAsync(CancellationToken ct = default) =>
-            SendAsync<MeDto>(t => _http.GetAsync(MeRoute, t), ct);
+            SendAsync<MeDto>(HttpMethod.Get, MeRoute, content: null, ct);
 
         public Task<SpaceResult<MeDto>> UpdateDisplayNameAsync(string displayName, CancellationToken ct = default) =>
-            SendAsync<MeDto>(t => _http.PutAsJsonAsync(MeRoute, new UpdateMeRequest(displayName), t), ct);
+            SendAsync<MeDto>(HttpMethod.Put, MeRoute, JsonContent.Create(new UpdateMeRequest(displayName)), ct);
 
         public Task<SpaceResult<List<SpaceDto>>> GetSpacesAsync(CancellationToken ct = default) =>
-            SendAsync<List<SpaceDto>>(t => _http.GetAsync(SpacesRoute, t), ct);
+            SendAsync<List<SpaceDto>>(HttpMethod.Get, SpacesRoute, content: null, ct);
 
         public Task<SpaceResult<SpaceDto>> CreateSpaceAsync(string name, CancellationToken ct = default) =>
-            SendAsync<SpaceDto>(t => _http.PostAsJsonAsync(SpacesRoute, new CreateSpaceRequest(name), t), ct);
+            SendAsync<SpaceDto>(HttpMethod.Post, SpacesRoute, JsonContent.Create(new CreateSpaceRequest(name)), ct);
 
         public Task<SpaceResult<SpaceDto>> RenameSpaceAsync(
             long spaceId,
@@ -99,7 +100,9 @@ namespace BillsFrontEndBlazor.Services
             int version,
             CancellationToken ct = default) =>
             SendAsync<SpaceDto>(
-                t => _http.PutAsJsonAsync($"{SpacesRoute}/{spaceId}", new RenameSpaceRequest(name, version), t),
+                HttpMethod.Put,
+                $"{SpacesRoute}/{spaceId}",
+                JsonContent.Create(new RenameSpaceRequest(name, version)),
                 ct);
 
         public async Task<LeaveSpaceResult> LeaveSpaceAsync(
@@ -107,14 +110,13 @@ namespace BillsFrontEndBlazor.Services
             bool confirmDelete = false,
             CancellationToken ct = default)
         {
-            await AuthorizeAsync();
-
             try
             {
-                using var response = await _http.PostAsJsonAsync(
+                using var request = await CreateRequestAsync(
+                    HttpMethod.Post,
                     $"{SpacesRoute}/{spaceId}/leave",
-                    new LeaveSpaceRequest(confirmDelete),
-                    ct);
+                    JsonContent.Create(new LeaveSpaceRequest(confirmDelete)));
+                using var response = await _http.SendAsync(request, ct);
 
                 if (response.IsSuccessStatusCode)
                 {
@@ -152,36 +154,41 @@ namespace BillsFrontEndBlazor.Services
         }
 
         public Task<SpaceResult<List<SpaceInviteDto>>> GetInvitesAsync(long spaceId, CancellationToken ct = default) =>
-            SendAsync<List<SpaceInviteDto>>(t => _http.GetAsync($"{SpacesRoute}/{spaceId}/invites", t), ct);
+            SendAsync<List<SpaceInviteDto>>(HttpMethod.Get, $"{SpacesRoute}/{spaceId}/invites", content: null, ct);
 
         public Task<SpaceResult<CreatedInviteDto>> CreateInviteAsync(long spaceId, CancellationToken ct = default) =>
-            SendAsync<CreatedInviteDto>(t => _http.PostAsync($"{SpacesRoute}/{spaceId}/invites", content: null, t), ct);
+            SendAsync<CreatedInviteDto>(HttpMethod.Post, $"{SpacesRoute}/{spaceId}/invites", content: null, ct);
 
         public Task<SpaceResult<bool>> CancelInviteAsync(
             long spaceId,
             long inviteId,
             CancellationToken ct = default) =>
-            SendAsync<bool>(t => _http.DeleteAsync($"{SpacesRoute}/{spaceId}/invites/{inviteId}", t), ct);
+            SendAsync<bool>(HttpMethod.Delete, $"{SpacesRoute}/{spaceId}/invites/{inviteId}", content: null, ct);
 
         public Task<SpaceResult<InvitePreviewDto>> PreviewInviteAsync(string token, CancellationToken ct = default) =>
             SendAsync<InvitePreviewDto>(
-                t => _http.GetAsync($"{InvitesRoute}/{Uri.EscapeDataString(token)}", t),
+                HttpMethod.Get,
+                $"{InvitesRoute}/{Uri.EscapeDataString(token)}",
+                content: null,
                 ct);
 
         public Task<SpaceResult<JoinSpaceResult>> JoinInviteAsync(string token, CancellationToken ct = default) =>
             SendAsync<JoinSpaceResult>(
-                t => _http.PostAsync($"{InvitesRoute}/{Uri.EscapeDataString(token)}/join", content: null, t),
+                HttpMethod.Post,
+                $"{InvitesRoute}/{Uri.EscapeDataString(token)}/join",
+                content: null,
                 ct);
 
         private async Task<SpaceResult<T>> SendAsync<T>(
-            Func<CancellationToken, Task<HttpResponseMessage>> send,
+            HttpMethod method,
+            string url,
+            HttpContent? content,
             CancellationToken ct)
         {
-            await AuthorizeAsync();
-
             try
             {
-                using var response = await send(ct);
+                using var request = await CreateRequestAsync(method, url, content);
+                using var response = await _http.SendAsync(request, ct);
 
                 if (!response.IsSuccessStatusCode)
                 {

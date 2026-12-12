@@ -1,17 +1,16 @@
 namespace BillsMinimalApi.Data;
 
 /// <summary>
-/// Records an expense for every paid bill that has none. The AddExpenses
-/// migration runs it once, so bills paid before the ledger existed count as
-/// spending too.
+/// Records an expense for every paid bill that has none, using the current
+/// space-scoped schema (<c>SpaceId</c> and <c>PaidByUserId</c>).
 /// <para>
 /// Dated the bill's due date, because nothing recorded when it was actually
 /// paid. Safe to run again — the NOT EXISTS skips bills already recorded, which
 /// is also what lets the tests run it against arranged data.
 /// </para>
 /// <para>
-/// Referenced by a migration. A migration is a snapshot, so this must not change
-/// after it ships: a later fix belongs in a new migration with its own SQL.
+/// The original <c>AddExpenses</c> migration inlines its own frozen pre-spaces
+/// snapshot so historical migrations keep running unchanged.
 /// </para>
 /// </summary>
 public static class ExpenseBackfill

@@ -171,8 +171,8 @@ public static class ImportEndpoints
 
         // IMPORT
         //
-        // One transaction under the per-user lock catch-up takes; see
-        // BankImporter. A refusal saves nothing, the layout included.
+        // One transaction under a per-user advisory lock; see BankImporter.
+        // A refusal saves nothing, the layout included.
         group.MapPost("/", async (
             ImportRequest request,
             AppDbContext db,

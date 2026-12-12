@@ -356,7 +356,7 @@ public sealed class SpaceEndpointsTests : ApiTestBase
 
         var spaceLogs = Fixture.Logs.Entries("BillsMinimalApi.Spaces");
         Assert.Contains(spaceLogs, e => e.Message.Contains(space.Id.ToString(), StringComparison.Ordinal));
-        Assert.Contains(spaceLogs, e => e.Message.Contains("1", StringComparison.Ordinal));
+        Assert.Contains(spaceLogs, e => e.Message.Contains("(1 bills, 1 expenses)", StringComparison.Ordinal));
 
         foreach (var secret in new[]
                  {

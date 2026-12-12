@@ -15,13 +15,13 @@ public static class AuthEndpoints
 {
     public static void MapAuthEndpoints(this IEndpointRouteBuilder app)
     {
-        // No RequireAuthorization on this group, for the obvious reason. It is
-        // the only group without it — everything else is locked in Program.cs by
-        // the fallback policy, so a new endpoint is private unless somebody says
-        // otherwise, rather than public unless somebody remembers.
+        // Only /auth/register and /auth/login opt into AllowAnonymous below.
+        // Everything else — including GET/PUT /auth/me — is locked in Program.cs
+        // by the fallback authorization policy, so a new endpoint is private
+        // unless somebody says otherwise, and anonymous requests are rejected
+        // with 401 before model binding.
         var group = app.MapGroup("/auth")
-                       .WithTags("Auth")
-                       .AllowAnonymous();
+                       .WithTags("Auth");
 
         // REGISTER
         //
@@ -105,6 +105,7 @@ public static class AuthEndpoints
 
             return Results.Ok(Issue(user, tokens));
         })
+        .AllowAnonymous()
         .RequireRateLimiting(RateLimitSetup.AuthPolicy);
 
         // LOGIN
@@ -155,6 +156,7 @@ public static class AuthEndpoints
 
             return Results.Ok(Issue(user, tokens));
         })
+        .AllowAnonymous()
         .RequireRateLimiting(RateLimitSetup.AuthPolicy);
 
         // WHOAMI
@@ -208,8 +210,7 @@ public static class AuthEndpoints
             await db.SaveChangesAsync(cancellationToken);
 
             return Results.Ok(new MeDto(user.Id, user.Email ?? string.Empty, user.DisplayName));
-        })
-        .RequireAuthorization();
+        });
     }
 
     /// <summary>

@@ -119,6 +119,18 @@ public sealed class SpaceMigrationAndScopingTests : ApiTestBase
     }
 
     [Fact]
+    public async Task Anonymous_PutMe_with_malformed_or_empty_body_returns_401_not_400()
+    {
+        using var malformedBody = new StringContent("{not-json", System.Text.Encoding.UTF8, "application/json");
+        var malformedResponse = await Fixture.AnonymousClient.PutAsync("/auth/me", malformedBody);
+        Assert.Equal(HttpStatusCode.Unauthorized, malformedResponse.StatusCode);
+
+        using var emptyBody = new StringContent(string.Empty, System.Text.Encoding.UTF8, "application/json");
+        var emptyResponse = await Fixture.AnonymousClient.PutAsync("/auth/me", emptyBody);
+        Assert.Equal(HttpStatusCode.Unauthorized, emptyResponse.StatusCode);
+    }
+
+    [Fact]
     public async Task X_Space_Id_omitted_defaults_to_Personal_and_invalid_or_foreign_header_is_rejected()
     {
         var mine = await Fixture.CreateBillAsync(payeeName: "My Hydro");

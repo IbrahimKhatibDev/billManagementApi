@@ -621,9 +621,11 @@ the publishing page is a subscriber too.
 A RESTful ASP.NET Core Minimal API (`/restapi/BillDtos`) supporting GET, POST,
 PUT, and DELETE. See the [API README](../../BillsMinimalApi/README.md).
 
-`BillService`, `ExpenseService` and `SpaceService` forward the active space from
+`BillService` and `ExpenseService` forward the active space from
 `SpaceState.ActiveSpaceId` via the `X-Space-Id` header (or `?spaceId=` on the
-HTTP proxy endpoints `/reports/bills.csv` and `/receipt-photo/{id}`). Data is
+HTTP proxy endpoints `/reports/bills.csv` and `/receipt-photo/{id}`);
+`SpaceService` calls the user-scoped `/auth/me`, `/restapi/spaces`, and
+`/restapi/invites` routes without `X-Space-Id`. Data is
 scoped server-side by an EF Core global query filter, so asking for a space you
 do not belong to or an item in another space comes back **404**, which
 `BillService` already handles as "it's gone".

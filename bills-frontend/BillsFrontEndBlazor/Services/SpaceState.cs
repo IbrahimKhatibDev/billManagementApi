@@ -16,6 +16,7 @@ namespace BillsFrontEndBlazor.Services
 
         private IReadOnlyList<SpaceDto> _spaces = Array.Empty<SpaceDto>();
         private bool _jsApplied;
+        private volatile bool _isLoading;
 
         public SpaceState(SpaceService service)
         {
@@ -33,6 +34,8 @@ namespace BillsFrontEndBlazor.Services
         public MeDto? Me { get; private set; }
 
         public bool Loaded { get; private set; }
+
+        public bool IsLoading => _isLoading;
 
         /// <summary>Raised when the active space switches or falls back to
         /// Personal, so pages reload their data for the new space.</summary>
@@ -53,12 +56,17 @@ namespace BillsFrontEndBlazor.Services
         {
             var stateChanged = false;
             var spaceSwitched = false;
+            var startedLoading = false;
 
             await _gate.WaitAsync();
             try
             {
                 if (!Loaded)
                 {
+                    _isLoading = true;
+                    startedLoading = true;
+                    NotifyChanged();
+
                     var meTask = _service.GetMeAsync();
                     var spacesTask = _service.GetSpacesAsync();
                     await Task.WhenAll(meTask, spacesTask);
@@ -115,6 +123,12 @@ namespace BillsFrontEndBlazor.Services
             }
             finally
             {
+                if (startedLoading)
+                {
+                    _isLoading = false;
+                    stateChanged = true;
+                }
+
                 _gate.Release();
             }
 

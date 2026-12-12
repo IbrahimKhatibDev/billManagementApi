@@ -262,7 +262,7 @@ public static class ImportSorting
         dto.MatchVersion = bill.Version;
         dto.SpaceName = bill.SpaceName;
 
-        var payee = bill.SpaceName is { } spaceName ? $"{bill.Payee} · {spaceName}" : bill.Payee;
+        var payee = bill.SpaceName is { Length: > 0 } spaceName ? $"{bill.Payee} · {spaceName}" : bill.Payee;
         dto.Reason = string.Create(CultureInfo.InvariantCulture, $"pays {payee} (due {bill.DueDate:MMM d})")
             + (kind == AccountKind.CreditCard && !bill.IsCardPayment ? " · charged to a card" : string.Empty);
 
@@ -308,7 +308,7 @@ public static class ImportSorting
     /// the card.</summary>
     private static string JoinReason(AccountKind kind, ExpenseCandidate expense)
     {
-        var reason = expense.SpaceName is { } spaceName
+        var reason = expense.SpaceName is { Length: > 0 } spaceName
             ? $"joined to {expense.Merchant} · {spaceName}"
             : $"joined to {expense.Merchant}";
 
