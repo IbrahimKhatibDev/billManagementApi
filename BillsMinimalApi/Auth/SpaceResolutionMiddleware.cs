@@ -25,7 +25,6 @@ public sealed class SpaceResolutionMiddleware
         new("/restapi/expenses"),
         new("/restapi/receipts"),
         new("/restapi/receipt-photos"),
-        new("/restapi/imports"),
         new("/restapi/balances"),
         new("/restapi/settlements"),
     ];

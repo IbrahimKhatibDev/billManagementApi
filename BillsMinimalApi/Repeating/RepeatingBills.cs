@@ -93,7 +93,12 @@ public static class RepeatingBills
         today = today.Date;
 
         // Most reads find nothing to do, and this one query is all they cost.
-        if (!await db.BillSeries.AnyAsync(NeedsCatchUp(today), cancellationToken))
+        // IgnoreQueryFilters + explicit SpaceId lets catch-up run for any space
+        // the caller belongs to (including cross-space bank import reads).
+        if (!await db.BillSeries
+            .IgnoreQueryFilters()
+            .Where(s => s.SpaceId == spaceId)
+            .AnyAsync(NeedsCatchUp(today), cancellationToken))
         {
             return;
         }
@@ -118,6 +123,8 @@ public static class RepeatingBills
                 ct);
 
             var due = await db.BillSeries
+                .IgnoreQueryFilters()
+                .Where(s => s.SpaceId == spaceId)
                 .Where(NeedsCatchUp(today))
                 .ToListAsync(ct);
 
@@ -143,7 +150,8 @@ public static class RepeatingBills
         CancellationToken cancellationToken)
     {
         var bills = await db.Bills
-            .Where(b => b.SeriesId == series.Id)
+            .IgnoreQueryFilters()
+            .Where(b => b.SpaceId == series.SpaceId && b.SeriesId == series.Id)
             .ToListAsync(cancellationToken);
 
         if (series.PaysItself)

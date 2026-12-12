@@ -48,9 +48,13 @@ public static class ImportEndpoints
         group.MapPost("/read", async (
             HttpRequest request,
             AppDbContext db,
+            ICurrentUser user,
             ILoggerFactory loggers,
             CancellationToken cancellationToken) =>
         {
+            if (user.Id is not { } ownerId)
+                return Results.Unauthorized();
+
             if (!request.HasFormContentType)
                 return Results.BadRequest(ImportMessages.NoTable);
 
@@ -132,12 +136,19 @@ public static class ImportEndpoints
             }
 
             // Bills that paid themselves and the next bill of each series are
-            // in place before rows are matched against them, as for any read of
-            // bills or spending.
-            await CatchUpFilter.CatchUpQuietlyAsync(request.HttpContext);
+            // in place across all spaces the caller belongs to before rows are
+            // matched against them.
+            var memberSpaceIds = await db.SpaceMembers
+                .AsNoTracking()
+                .Where(m => m.UserId == ownerId)
+                .Select(m => m.SpaceId)
+                .OrderBy(id => id)
+                .ToListAsync(cancellationToken);
+
+            await CatchUpFilter.CatchUpSpacesQuietlyAsync(request.HttpContext, memberSpaceIds);
 
             var clock = Stopwatch.StartNew();
-            var answer = await ImportReads.ReadAsync(db, account, bytes, given, cancellationToken);
+            var answer = await ImportReads.ReadAsync(db, ownerId, account, bytes, given, cancellationToken);
 
             if (answer.Reading is not { } reading)
                 return Results.BadRequest(answer.Refusal);

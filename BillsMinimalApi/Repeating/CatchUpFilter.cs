@@ -22,13 +22,28 @@ public sealed class CatchUpFilter : IEndpointFilter
     }
 
     /// <summary>
-    /// Brings the signed-in user's repeating bills up to date, and logs rather
-    /// than throws when that fails. Public for a route that reads bills without
-    /// being a GET: the bank import's read, which matches rows against them.
+    /// Brings the active space's repeating bills up to date, and logs rather
+    /// than throws when that fails.
     /// </summary>
-    public static async Task CatchUpQuietlyAsync(HttpContext http)
+    public static Task CatchUpQuietlyAsync(HttpContext http) =>
+        CatchUpSpaceQuietlyAsync(http, http.RequestServices.GetRequiredService<ICurrentSpace>().Id);
+
+    /// <summary>
+    /// Brings repeating bills up to date across every space in
+    /// <paramref name="spaceIds"/>, logging rather than throwing when one fails.
+    /// Used by the bank import read, which matches rows across all of the
+    /// caller's spaces.
+    /// </summary>
+    public static async Task CatchUpSpacesQuietlyAsync(HttpContext http, IEnumerable<long> spaceIds)
     {
-        var spaceId = http.RequestServices.GetRequiredService<ICurrentSpace>().Id;
+        foreach (var spaceId in spaceIds)
+        {
+            await CatchUpSpaceQuietlyAsync(http, spaceId);
+        }
+    }
+
+    private static async Task CatchUpSpaceQuietlyAsync(HttpContext http, long spaceId)
+    {
         if (spaceId <= 0)
         {
             return;

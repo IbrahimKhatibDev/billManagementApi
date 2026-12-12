@@ -103,9 +103,13 @@ public static class BillSpending
         CancellationToken cancellationToken = default)
     {
         // A bill that has never been saved cannot have an expense yet.
+        // IgnoreQueryFilters lets cross-space operations (bank import, multi-space
+        // catch-up, space moves) find the bill's existing expense by unique BillId.
         var existing = bill.Id == 0
             ? null
-            : await db.Expenses.SingleOrDefaultAsync(e => e.BillId == bill.Id, cancellationToken);
+            : await db.Expenses
+                .IgnoreQueryFilters()
+                .SingleOrDefaultAsync(e => e.BillId == bill.Id, cancellationToken);
 
         switch (Decide(bill, existing is not null))
         {
