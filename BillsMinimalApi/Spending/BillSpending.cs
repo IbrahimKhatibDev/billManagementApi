@@ -1,5 +1,6 @@
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Spaces;
 using Microsoft.EntityFrameworkCore;
 
 namespace BillsMinimalApi.Spending;
@@ -11,6 +12,12 @@ public enum SpendingChange
     Update,
     Remove,
 }
+
+/// <summary>
+/// Split rows waiting for a newly-added synced <see cref="Expense"/> to receive
+/// its database-generated <see cref="Expense.Id"/> before they can be inserted.
+/// </summary>
+public readonly record struct PendingExpenseSplits(Expense Expense, IReadOnlyCollection<string> UserIds);
 
 /// <summary>
 /// How a bill becomes spending.
@@ -90,32 +97,66 @@ public static class BillSpending
     }
 
     /// <summary>
-    /// Brings the bill's expense in line with the bill. <paramref name="paidOn"/>
-    /// is the new expense's date, when there is one to make (see
-    /// <see cref="NewExpense"/>). Stages the change on the
-    /// DbContext and saves nothing — the caller's SaveChanges writes the bill and
-    /// its expense together, so a refused bill write changes no spending either.
+    /// Brings the bill's expense (and its <see cref="ExpenseSplit"/> rows) in
+    /// line with the bill. <paramref name="paidOn"/> is the new expense's date,
+    /// when there is one to make (see <see cref="NewExpense"/>). Stages the
+    /// change on the DbContext and saves nothing — the caller's SaveChanges
+    /// writes the bill and its expense together, so a refused bill write
+    /// changes no spending either. When a new expense with split rows is
+    /// staged, returns <see cref="PendingExpenseSplits"/> so the caller can
+    /// insert the split rows inside the same transaction once
+    /// <see cref="Expense.Id"/> has been generated.
     /// </summary>
-    public static async Task ReconcileAsync(
+    public static Task<PendingExpenseSplits?> ReconcileAsync(
         AppDbContext db,
         Bill bill,
         DateTime paidOn,
+        CancellationToken cancellationToken = default) =>
+        ReconcileAsync(db, bill, paidOn, billSplitUserIds: null, cancellationToken);
+
+    /// <inheritdoc cref="ReconcileAsync(AppDbContext, Bill, DateTime, CancellationToken)"/>
+    public static async Task<PendingExpenseSplits?> ReconcileAsync(
+        AppDbContext db,
+        Bill bill,
+        DateTime paidOn,
+        IReadOnlyCollection<string>? billSplitUserIds,
         CancellationToken cancellationToken = default)
     {
         // A bill that has never been saved cannot have an expense yet.
+        // Note: after db.Bills.Add(bill), EF assigns a negative temporary Id,
+        // so check <= 0 or EntityState.Added rather than == 0.
+        var isNewBill = bill.Id <= 0 || db.Entry(bill).State == EntityState.Added;
+
         // IgnoreQueryFilters lets cross-space operations (bank import, multi-space
         // catch-up, space moves) find the bill's existing expense by unique BillId.
-        var existing = bill.Id == 0
+        var existing = isNewBill
             ? null
             : await db.Expenses
                 .IgnoreQueryFilters()
                 .SingleOrDefaultAsync(e => e.BillId == bill.Id, cancellationToken);
 
+        async Task<IReadOnlyCollection<string>> ResolveSplitsAsync()
+        {
+            if (billSplitUserIds is not null)
+            {
+                return billSplitUserIds;
+            }
+
+            if (isNewBill)
+            {
+                return Array.Empty<string>();
+            }
+
+            return await SplitRules.LoadBillSplitsAsync(db, bill.Id, cancellationToken);
+        }
+
         switch (Decide(bill, existing is not null))
         {
             case SpendingChange.Add:
-                db.Expenses.Add(NewExpense(bill, paidOn));
-                break;
+                var created = NewExpense(bill, paidOn);
+                db.Expenses.Add(created);
+                var splits = await ResolveSplitsAsync();
+                return splits.Count > 0 ? new PendingExpenseSplits(created, splits) : null;
 
             case SpendingChange.Update:
                 Mirror(bill, existing!);
@@ -128,11 +169,16 @@ public static class BillSpending
                     existing!.Paid = !bill.ChargedToCard;
                 }
 
-                break;
+                await SplitRules.SyncExpenseSplitsAsync(
+                    db, existing!.Id, await ResolveSplitsAsync(), cancellationToken);
+                return null;
 
             case SpendingChange.Remove:
                 db.Expenses.Remove(existing!);
-                break;
+                return null;
+
+            default:
+                return null;
         }
     }
 }

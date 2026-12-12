@@ -296,6 +296,7 @@ app.MapHealthEndpoints();
 app.MapAuthEndpoints();
 app.MapSpaceEndpoints();
 app.MapInviteEndpoints();
+app.MapBalanceEndpoints();
 app.MapBillEndpoints();
 app.MapExpenseEndpoints();
 app.MapReceiptPhotoEndpoints();

@@ -136,6 +136,14 @@
                             }
                         }
 
+                        @if (IsLocked)
+                        {
+                            <p class="lock-note" role="status">
+                                <Icon Name="lock-simple" Size="15" />
+                                <span>@LockNote</span>
+                            </p>
+                        }
+
                         <div class="mb-3">
                             <label class="form-label" for="expense-merchant">Store</label>
                             <InputText id="expense-merchant" class="form-control" autocomplete="off"
@@ -159,6 +167,7 @@
                                        keyboards no point at all. *@
                                     <input id="expense-total" class="form-control" type="number"
                                            inputmode="decimal" step="0.01" min="0.01"
+                                           disabled="@(Saving || IsLocked)"
                                            @bind="Model.Amount" />
                                 </div>
                                 <ValidationMessage For="@(() => Model.Amount)" class="text-danger small" />
@@ -175,19 +184,55 @@
                             </InputSelect>
                         </div>
 
+                        @if (!SpaceState.IsPersonal)
+                        {
+                            var memberLabels = SplitPicker.BuildMemberLabels(ActiveMembers, SpaceState.Me?.Id, markYou: true);
+                            var hasFormerPayer = !string.IsNullOrWhiteSpace(Model.PaidByUserId)
+                                && !ActiveMembers.Any(m => string.Equals(m.UserId, Model.PaidByUserId, StringComparison.Ordinal));
+
+                            <div class="mb-3">
+                                <label class="form-label" for="expense-paid-by">Paid by</label>
+                                <select id="expense-paid-by" class="form-select"
+                                        disabled="@(Saving || IsLocked || IsMovingSpace)"
+                                        @bind="Model.PaidByUserId">
+                                    @if (hasFormerPayer)
+                                    {
+                                        <option value="@Model.PaidByUserId" disabled>@FormerPayerLabel</option>
+                                    }
+                                    @foreach (var member in ActiveMembers)
+                                    {
+                                        <option value="@member.UserId">@memberLabels[member.UserId]</option>
+                                    }
+                                </select>
+                            </div>
+
+                            <div class="mb-3">
+                                <SplitPicker Members="@ActiveMembers"
+                                             SelectedIds="@(Model.SplitUserIds ?? new List<string>())"
+                                             SelectedIdsChanged="OnSplitChanged"
+                                             Amount="@Model.Amount"
+                                             CurrentUserId="@SpaceState.Me?.Id"
+                                             Disabled="@(Saving || IsLocked || IsMovingSpace)" />
+                            </div>
+                        }
+
                         @if (ShowSpacePicker)
                         {
                             <div class="mb-3">
                                 <label class="form-label" for="expense-space">Space</label>
                                 <select id="expense-space" class="form-select"
-                                        disabled="@(Saving || !CanMove)"
+                                        disabled="@(Saving || !CanMove || IsLocked)"
                                         @bind="_selectedSpaceId">
                                     @foreach (var space in SpaceState.Spaces)
                                     {
                                         <option value="@space.Id">@space.Name</option>
                                     }
                                 </select>
-                                @if (!CanMove)
+                                @if (IsLocked)
+                                {
+                                    <p class="form-text mb-0">@LockNote</p>
+                                }
+                                else if (!CanMove)
                                 {
                                     <p class="form-text mb-0">Only @(Model.PaidByName ?? "the payer") can move this.</p>
                                 }
@@ -195,7 +240,9 @@
                         }
 
                         <div class="form-check mb-3">
-                            <InputCheckbox id="expense-refund" class="form-check-input" @bind-Value="Model.IsRefund" />
+                            <InputCheckbox id="expense-refund" class="form-check-input"
+                                           disabled="@(Saving || IsLocked)"
+                                           @bind-Value="Model.IsRefund" />
                             <label class="form-check-label" for="expense-refund">
                                 Refund
                                 <span class="text-body-secondary small">— money back, which lowers this category's spending</span>
@@ -264,7 +311,9 @@
                     {
                         @if (!IsNew && !FromBill)
                         {
-                            <button type="button" class="btn btn-outline-danger me-auto" disabled="@Saving"
+                            <button type="button" class="btn btn-outline-danger me-auto"
+                                    disabled="@(Saving || IsLocked)"
+                                    title="@(IsLocked ? LockNote : null)"
                                     @onclick="() => _confirmingDelete = true">
                                 Delete
                             </button>
@@ -338,28 +387,65 @@
 
     private string? _itemsError;
 
+    private const string LockNote = "Locked because a member in this split left the space.";
+
     private Expense? _lastModel;
+    private string? _initialPaidByUserId;
     private long? _selectedSpaceId;
+
+    private IReadOnlyList<SpaceMemberDto> ActiveMembers =>
+        SpaceState.Active?.Members ?? (IReadOnlyList<SpaceMemberDto>)Array.Empty<SpaceMemberDto>();
+
+    private bool IsLocked => !IsNew && !SpaceState.IsPersonal && Model.IsLockedByFormerMember;
 
     private bool ShowSpacePicker => !IsNew && !FromBill && SpaceState.Spaces.Count > 1;
 
     private bool CanMove =>
         SpaceState.IsPersonal
-        || (Model.PaidByUserId is not null
+        || (_initialPaidByUserId is not null
             && SpaceState.Me?.Id is { } meId
-            && string.Equals(Model.PaidByUserId, meId, StringComparison.Ordinal));
+            && string.Equals(_initialPaidByUserId, meId, StringComparison.Ordinal));
+
+    private bool IsMovingSpace =>
+        ShowSpacePicker && CanMove && !IsLocked
+        && _selectedSpaceId is { } targetId
+        && targetId != SpaceState.ActiveSpaceId;
+
+    private string FormerPayerLabel =>
+        string.IsNullOrWhiteSpace(Model.PaidByName)
+            ? "Former member"
+            : $"{Model.PaidByName} (former member)";
 
     protected override void OnParametersSet()
     {
         if (!ReferenceEquals(_lastModel, Model))
         {
             _lastModel = Model;
+            _initialPaidByUserId = Model.PaidByUserId;
             _selectedSpaceId = SpaceState.ActiveSpaceId ?? SpaceState.Spaces.FirstOrDefault()?.Id;
             _confirmingDelete = false;
             _confirmingPhotoId = null;
             _itemsError = null;
+
+            if (!SpaceState.IsPersonal && !FromBill)
+            {
+                if (string.IsNullOrWhiteSpace(Model.PaidByUserId))
+                {
+                    Model.PaidByUserId = SpaceState.Me?.Id ?? ActiveMembers.FirstOrDefault()?.UserId;
+                }
+
+                if (Model.SplitUserIds is null or { Count: 0 } && ActiveMembers.Count > 0)
+                {
+                    Model.SplitUserIds = ActiveMembers
+                        .Select(m => m.UserId)
+                        .OrderBy(id => id, StringComparer.Ordinal)
+                        .ToList();
+                }
+            }
         }
     }
+
+    private void OnSplitChanged(List<string> ids) => Model.SplitUserIds = ids;
 
     private string PhotoUrl(long photoId) =>
         SpaceState.ActiveSpaceId is { } sid
@@ -399,7 +485,7 @@
         }
 
         _itemsError = null;
-        Model.TargetSpaceId = ShowSpacePicker && CanMove
+        Model.TargetSpaceId = ShowSpacePicker && CanMove && !IsLocked
             && _selectedSpaceId is { } targetId
             && targetId != SpaceState.ActiveSpaceId
             ? targetId

@@ -1,0 +1,344 @@
+@using System.Globalization
+@using BillsMinimalApi.Contracts
+@inject BalanceService BalanceService
+@inject ToastService Toasts
+
+<div class="modal fade show d-block" tabindex="-1" role="dialog" aria-modal="true"
+     aria-label="Record settle-up" style="background-color: var(--scrim);" @onclick="CloseAsync">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down settle-dialog"
+         @onclick:stopPropagation="true">
+        <div class="modal-content">
+
+            <form class="settle-form" @onsubmit="SubmitAsync" novalidate>
+                <div class="modal-header">
+                    <h5 class="modal-title">
+                        <Icon Name="handshake" Size="18" Class="me-2" />
+                        Record settle-up
+                    </h5>
+                    <button type="button" class="btn-close" aria-label="Close"
+                            disabled="@_saving" @onclick="CloseAsync"></button>
+                </div>
+
+                <div class="modal-body">
+                    @if (_error is not null)
+                    {
+                        <div class="alert alert-danger py-2 px-3 mb-3" role="alert">
+                            @_error
+                        </div>
+                    }
+
+                    @if (_members.Count < 2)
+                    {
+                        <p class="empty-note mb-0">
+                            Invite at least one other member before recording a settle-up.
+                        </p>
+                    }
+                    else
+                    {
+                        var labels = BuildMemberLabels(_members, CurrentUserId);
+
+                        <div class="mb-3">
+                            <label class="form-label" for="settle-from">From</label>
+                            <select id="settle-from"
+                                    class="form-select"
+                                    disabled="@_saving"
+                                    @bind="_fromUserId">
+                                @foreach (var member in _members)
+                                {
+                                    <option value="@member.UserId">@labels[member.UserId]</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label" for="settle-to">To</label>
+                            <select id="settle-to"
+                                    class="form-select"
+                                    disabled="@_saving"
+                                    @bind="_toUserId">
+                                @foreach (var member in _members)
+                                {
+                                    <option value="@member.UserId">@labels[member.UserId]</option>
+                                }
+                            </select>
+                        </div>
+
+                        <div class="amount-date-row mb-3">
+                            <div>
+                                <label class="form-label" for="settle-amount">Amount</label>
+                                <div class="input-group">
+                                    <span class="input-group-text">$</span>
+                                    <input id="settle-amount"
+                                           class="form-control amount-input"
+                                           type="number"
+                                           inputmode="decimal"
+                                           step="0.01"
+                                           min="0.01"
+                                           placeholder="0.00"
+                                           disabled="@_saving"
+                                           @bind="_amountText" />
+                                </div>
+                            </div>
+
+                            <div>
+                                <label class="form-label" for="settle-date">Date</label>
+                                <input id="settle-date"
+                                       class="form-control"
+                                       type="date"
+                                       disabled="@_saving"
+                                       @bind="_date"
+                                       @bind:format="yyyy-MM-dd" />
+                            </div>
+                        </div>
+
+                        <div class="mb-0">
+                            <label class="form-label" for="settle-note">
+                                Note <span class="optional">optional</span>
+                            </label>
+                            <input id="settle-note"
+                                   class="form-control"
+                                   type="text"
+                                   autocomplete="off"
+                                   maxlength="@SpaceLimits.MaxSettlementNoteLength"
+                                   placeholder="e.g. Interac e-Transfer"
+                                   disabled="@_saving"
+                                   @bind="_note" />
+                        </div>
+                    }
+                </div>
+
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" disabled="@_saving" @onclick="CloseAsync">
+                        Cancel
+                    </button>
+                    @if (_members.Count >= 2)
+                    {
+                        <button type="submit" class="btn btn-primary" disabled="@_saving">
+                            @if (_saving)
+                            {
+                                <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                            }
+                            Save settle-up
+                        </button>
+                    }
+                </div>
+            </form>
+
+        </div>
+    </div>
+</div>
+
+@code {
+    private const decimal MaxSettlementAmount = 10_000_000_000m;
+
+    private sealed record MemberOption(string UserId, string DisplayName, string Email, decimal NetAmount);
+
+    [Parameter]
+    public IReadOnlyList<MemberBalanceDto>? Members { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<SpaceMemberDto>? FallbackSpaceMembers { get; set; }
+
+    [Parameter]
+    public string? CurrentUserId { get; set; }
+
+    [Parameter]
+    public SuggestedSettlementDto? InitialSuggestion { get; set; }
+
+    [Parameter]
+    public DateTime DefaultDate { get; set; }
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    private List<MemberOption> _members = new();
+    private string _fromUserId = string.Empty;
+    private string _toUserId = string.Empty;
+    private string _amountText = string.Empty;
+    private DateTime _date = DateTime.UtcNow.Date;
+    private string _note = string.Empty;
+    private string? _error;
+    private bool _saving;
+
+    protected override void OnInitialized()
+    {
+        _members = BuildMembers();
+        _date = DefaultDate == default ? DateTime.UtcNow.Date : DefaultDate.Date;
+
+        if (InitialSuggestion is { } suggestion)
+        {
+            _fromUserId = suggestion.FromUserId;
+            _toUserId = suggestion.ToUserId;
+            _amountText = suggestion.Amount.ToString("0.00", CultureInfo.InvariantCulture);
+            return;
+        }
+
+        if (_members.Count >= 2)
+        {
+            var self = CurrentUserId is not null
+                ? _members.FirstOrDefault(m => string.Equals(m.UserId, CurrentUserId, StringComparison.Ordinal))
+                : null;
+            var defaultFrom = self ?? _members[0];
+            var defaultTo = _members.FirstOrDefault(m =>
+                    !string.Equals(m.UserId, defaultFrom.UserId, StringComparison.Ordinal) && m.NetAmount > 0m)
+                ?? _members.First(m => !string.Equals(m.UserId, defaultFrom.UserId, StringComparison.Ordinal));
+
+            _fromUserId = defaultFrom.UserId;
+            _toUserId = defaultTo.UserId;
+        }
+    }
+
+    private List<MemberOption> BuildMembers()
+    {
+        var emailById = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (FallbackSpaceMembers is not null)
+        {
+            foreach (var member in FallbackSpaceMembers)
+            {
+                emailById[member.UserId] = member.Email;
+            }
+        }
+
+        if (Members is { Count: > 0 } balanceMembers)
+        {
+            return balanceMembers
+                .Select(m => new MemberOption(
+                    m.UserId,
+                    m.DisplayName,
+                    !string.IsNullOrWhiteSpace(m.Email)
+                        ? m.Email
+                        : emailById.GetValueOrDefault(m.UserId, string.Empty),
+                    m.NetAmount))
+                .ToList();
+        }
+
+        if (FallbackSpaceMembers is { Count: > 0 } spaceMembers)
+        {
+            return spaceMembers
+                .Select(m => new MemberOption(m.UserId, m.DisplayName, m.Email, 0m))
+                .ToList();
+        }
+
+        return new List<MemberOption>();
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (_saving || _members.Count < 2)
+        {
+            return;
+        }
+
+        var fromId = _fromUserId.Trim();
+        var toId = _toUserId.Trim();
+
+        if (string.IsNullOrEmpty(fromId)
+            || string.IsNullOrEmpty(toId)
+            || string.Equals(fromId, toId, StringComparison.Ordinal))
+        {
+            _error = SpaceMessages.BadSettlement;
+            return;
+        }
+
+        if (!TryParseAmount(_amountText, out var amount) || amount <= 0m || amount >= MaxSettlementAmount)
+        {
+            _error = SpaceMessages.BadSettlement;
+            return;
+        }
+
+        if (decimal.Round(amount, 2) != amount)
+        {
+            _error = "Enter an amount with at most two decimal places.";
+            return;
+        }
+
+        var trimmedNote = string.IsNullOrWhiteSpace(_note) ? null : _note.Trim();
+        if (trimmedNote is not null && trimmedNote.Length > SpaceLimits.MaxSettlementNoteLength)
+        {
+            _error = $"Keep the note under {SpaceLimits.MaxSettlementNoteLength} characters.";
+            return;
+        }
+
+        _saving = true;
+        _error = null;
+
+        try
+        {
+            var request = new CreateSettlementRequest(
+                fromId,
+                toId,
+                decimal.Round(amount, 2),
+                _date == default ? null : _date.Date,
+                trimmedNote);
+
+            var result = await BalanceService.CreateSettlementAsync(request);
+            if (!result.Success)
+            {
+                _error = result.ToMessage("Could not record the settle-up.");
+                return;
+            }
+
+            Toasts.ShowSuccess("Settle-up recorded");
+            await OnSaved.InvokeAsync();
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private Task CloseAsync() => _saving ? Task.CompletedTask : OnClose.InvokeAsync();
+
+    private static bool TryParseAmount(string? raw, out decimal amount)
+    {
+        var trimmed = (raw ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            amount = 0m;
+            return false;
+        }
+
+        const NumberStyles style = NumberStyles.AllowLeadingWhite
+            | NumberStyles.AllowTrailingWhite
+            | NumberStyles.AllowDecimalPoint
+            | NumberStyles.AllowLeadingSign;
+
+        return decimal.TryParse(trimmed, style, CultureInfo.InvariantCulture, out amount)
+            || decimal.TryParse(trimmed, style, CultureInfo.CurrentCulture, out amount);
+    }
+
+    private static Dictionary<string, string> BuildMemberLabels(
+        IReadOnlyList<MemberOption> members,
+        string? currentUserId)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var member in members)
+        {
+            counts[member.DisplayName] = counts.TryGetValue(member.DisplayName, out var existing)
+                ? existing + 1
+                : 1;
+        }
+
+        var labels = new Dictionary<string, string>(members.Count, StringComparer.Ordinal);
+        foreach (var member in members)
+        {
+            var duplicate = counts.TryGetValue(member.DisplayName, out var count) && count > 1;
+            var label = duplicate && !string.IsNullOrWhiteSpace(member.Email)
+                ? $"{member.DisplayName} ({member.Email})"
+                : member.DisplayName;
+
+            if (currentUserId is not null
+                && string.Equals(member.UserId, currentUserId, StringComparison.Ordinal))
+            {
+                label = $"{label} (you)";
+            }
+
+            labels[member.UserId] = label;
+        }
+
+        return labels;
+    }
+}

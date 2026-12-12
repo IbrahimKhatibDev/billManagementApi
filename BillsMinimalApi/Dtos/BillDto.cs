@@ -37,12 +37,22 @@ namespace BillsMinimalApi.Dtos
         public BillRepeat? Repeat { get; set; }
 
         /// <summary>The user who paid this bill, or null while unpaid.
-        /// Server-owned: filled on reads and ignored on input.</summary>
+        /// Writable on shared-space paid bills; caller-only in Personal spaces.</summary>
         public string? PaidByUserId { get; set; }
 
         /// <summary>Display name of <see cref="PaidByUserId"/>, or null while
         /// unpaid. Server-owned: filled on reads and ignored on input.</summary>
         public string? PaidByName { get; set; }
+
+        /// <summary>Space members sharing this bill, sorted by user id. Null in
+        /// Personal spaces. On POST in a shared space, null defaults to all
+        /// current members; on PUT without a space move, null preserves the
+        /// existing split.</summary>
+        public List<string>? SplitUserIds { get; set; }
+
+        /// <summary>True when this paid bill in a shared space involves a former
+        /// member, locking financial edits. Read-only.</summary>
+        public bool IsLockedByFormerMember { get; set; }
 
         /// <summary>Optional destination space on <c>PUT /restapi/BillDtos/{id}</c>
         /// to move a non-repeating bill between spaces. Ignored on POST and null

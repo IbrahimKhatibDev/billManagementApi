@@ -98,7 +98,9 @@ than the other three, an Export CSV link.
 The page opens on one number and then explains it in a sentence — how much of the
 total is already late, across how many bills, how old the oldest is, and what
 falls due in the next 30 days. The figure counts up on load, and the late clause
-is coloured because it is the part that needs doing something about.
+is coloured because it is the part that needs doing something about. In shared
+spaces, the Overview also shows a **Balances** card with who owes whom, fewest-payment
+settle-up suggestions, and recent settlements.
 
 Overdue is derived rather than stored — a bill is overdue when it is unpaid *and*
 its due date has passed — so the headline, the aging strip, the "days late"
@@ -231,7 +233,10 @@ browser helpers for theme pre-paint and space selection/clipboard).
 
 ### Shared spaces
 
-<img src="docs/screenshots/shared-spaces-phone.png" width="300" alt="The space switcher sheet on a phone: Personal, the Home shared space with 2 members, Manage space, and New space">
+<p>
+  <img src="docs/screenshots/shared-spaces-phone.png" width="300" alt="The space switcher sheet on a phone: Personal, the Home shared space with 2 members, Manage space, and New space">
+  <img src="docs/screenshots/shared-balances-phone.png" width="300" alt="The Overview Balances card on a phone: net member balances, fewest-payment settle-up suggestions, and recent settlements">
+</p>
 
 Every account begins with a **Personal** space and can create named **shared
 spaces** from the space switcher in the phone top bar or desktop sidebar. The
@@ -242,7 +247,24 @@ member before deleting the space and its bills and expenses).
 
 Each user also has a display name — optional at registration and editable from
 the sidebar account button, defaulting from the email address — so everyone in a
-shared space sees who paid what. Non-repeating bills and standalone expenses
+shared space sees who paid what. In shared spaces, bills, repeating series, and
+expenses support **even member splits** (defaulting to all current members) with
+deterministic integer-cent rounding so shares always sum to the exact total, plus
+an editable **Paid by** member (and **Autopay paid by** on repeating bills that
+pay themselves, whose generated bills inherit the latest bill's split).
+
+The Overview **Balances** card tracks each member's net balance across shared
+paid bills, expenses, refunds, and recorded settle-ups, suggests the **fewest
+payments** needed to settle up, and lets members record (full or partial) or
+delete settle-ups. Non-last members must settle their net balance to `$0.00`
+before leaving a space; leaving removes them from unpaid bill splits (re-assigning
+to remaining members if none would remain) and disables autopay on series they
+paid. Historical paid items and settlements involving someone who has left stay
+in the ledger with their amount, payer, split, and delete controls locked while
+non-financial edits (such as category or payee) stay open. Personal spaces keep
+no split, payer, or balance controls.
+
+Non-repeating bills and standalone expenses
 (along with their receipt photos) can be moved between Personal and shared
 spaces; once paid in a shared space, only the person who paid can move an item
 out. Bank accounts and CSV imports stay personal, while reading a statement
@@ -359,15 +381,19 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-1,263 tests in two projects, split by what they need to run:
+1,291 tests in two projects, split by what they need to run:
 
-**446 integration tests** covering the full API surface — CRUD, optimistic
+**466 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
 report aggregates, the expense routes, receipt photos and their four-photo cap, reading a receipt through a stand-in for the model, the per-user read limit, changing the date of an expense a bill
 recorded, the rules that turn a paid bill into spending, the backfill that does the same for bills paid before the ledger
 existed, shared spaces, single-use 7-day invites and atomic joins, moving
-non-repeating bills and expenses between spaces, bank accounts and importing a
+non-repeating bills and expenses between spaces, shared-space splits and editable
+payers (including repeating bill split inheritance and autopay payers), net
+balances and fewest-payments settle-up suggestions, recording and deleting
+settlements, the leave-space `$0.00` balance guard and departure cleanup,
+departed-member `409` financial locks, bank accounts and importing a
 bank file — reading, sorting (including cross-space matches), joining, paying
 bills, refunds, overlaps and two imports at once — the health probes, the
 correlation-ID header, CORS, the rate limiter and the account lockout, and the
@@ -376,14 +402,15 @@ and one user getting **404** rather than 403 on another user's or non-member
 space's bill or expense for GET, PUT and DELETE alike. 403 would confirm the row
 or space exists, which is a thing user B should not be able to learn.
 
-**817 unit tests** over the arithmetic underneath it: the report date presets,
+**825 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
 ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, the request sent to the model, reading bank CSV files — encodings, separators, dates, money, columns and
 the sample exports of five banks — the rules that sort their rows (including
 cross-space labels), space contracts and display-name normalization, invite
-token hashing, invite-path log redaction, and the geometry behind every chart — bar heights,
+token hashing, invite-path log redaction, integer-cent split division, net
+balance computation, greedy fewest-payments settlement planning, and the geometry behind every chart — bar heights,
 the timeline's "now" marker, which month labels survive a crowded axis. These
 are the parts an integration test cannot see, and the parts that fail silently:
 a bar drawn past its baseline looks like a rendering quirk rather than a bug.

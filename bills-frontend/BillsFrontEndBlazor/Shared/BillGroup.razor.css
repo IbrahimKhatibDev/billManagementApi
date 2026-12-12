@@ -75,10 +75,38 @@ header {
     min-width: 0;
 }
 
+.split-meta {
+    align-items: center;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: .75rem;
+    font-variant-numeric: tabular-nums;
+    gap: .1rem .35rem;
+    margin-top: .1rem;
+    overflow-wrap: anywhere;
+}
+
+.lock-tag {
+    align-items: center;
+    border: var(--border-width) dashed var(--border);
+    border-radius: 999px;
+    color: var(--faint);
+    display: inline-flex;
+    font-size: .7rem;
+    gap: .2rem;
+    padding: 0 .4rem;
+}
+
 .pick {
     accent-color: var(--accent);
     cursor: pointer;
     margin: 0;
+}
+
+.pick:disabled {
+    cursor: default;
+    opacity: .4;
 }
 
 .rows li:first-child {
@@ -172,14 +200,19 @@ header {
     padding: .3rem .45rem;
 }
 
-.icon-button:hover {
+.icon-button:hover:not(:disabled) {
     border-color: var(--accent);
     color: var(--accent-text);
 }
 
-.icon-button.danger:hover {
+.icon-button.danger:hover:not(:disabled) {
     border-color: var(--late);
     color: var(--late);
+}
+
+.icon-button:disabled {
+    cursor: default;
+    opacity: .4;
 }
 
 /* Lit while the bill repeats. */

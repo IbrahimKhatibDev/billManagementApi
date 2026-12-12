@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Spaces;
 using BillsMinimalApi.Spending;
 using Microsoft.EntityFrameworkCore;
 
@@ -64,11 +65,14 @@ public static class RepeatingBills
             series.AutoPaidThrough = today.Date.AddDays(-1);
             series.PaidByUserId = paidByUserId;
         }
-        else if (paysItself && string.IsNullOrEmpty(series.PaidByUserId))
+        else if (paysItself)
         {
-            series.PaidByUserId = paidByUserId;
+            if (!string.IsNullOrEmpty(paidByUserId))
+            {
+                series.PaidByUserId = paidByUserId;
+            }
         }
-        else if (!paysItself)
+        else
         {
             series.PaidByUserId = null;
         }
@@ -128,12 +132,31 @@ public static class RepeatingBills
                 .Where(NeedsCatchUp(today))
                 .ToListAsync(ct);
 
+            var pendingBillSplits = new List<(Bill Bill, List<string> Splits)>();
+            var pendingExpenseSplits = new List<PendingExpenseSplits>();
+
             foreach (var series in due)
             {
-                await CatchUpSeriesAsync(db, series, today, ct);
+                await CatchUpSeriesAsync(db, series, today, pendingBillSplits, pendingExpenseSplits, ct);
             }
 
             await db.SaveChangesAsync(ct);
+
+            if (pendingBillSplits.Count > 0 || pendingExpenseSplits.Count > 0)
+            {
+                foreach (var (bill, splits) in pendingBillSplits)
+                {
+                    SplitRules.AddBillSplits(db, bill.Id, splits);
+                }
+
+                foreach (var pending in pendingExpenseSplits)
+                {
+                    SplitRules.AddExpenseSplits(db, pending.Expense.Id, pending.UserIds);
+                }
+
+                await db.SaveChangesAsync(ct);
+            }
+
             await transaction.CommitAsync(ct);
         }, cancellationToken);
 
@@ -147,12 +170,17 @@ public static class RepeatingBills
         AppDbContext db,
         BillSeries series,
         DateTime today,
+        List<(Bill Bill, List<string> Splits)> pendingBillSplits,
+        List<PendingExpenseSplits> pendingExpenseSplits,
         CancellationToken cancellationToken)
     {
         var bills = await db.Bills
             .IgnoreQueryFilters()
             .Where(b => b.SpaceId == series.SpaceId && b.SeriesId == series.Id)
             .ToListAsync(cancellationToken);
+
+        var splitsByBillId = await SplitRules.LoadBillSplitsAsync(
+            db, bills.Select(b => b.Id).ToList(), cancellationToken);
 
         if (series.PaysItself)
         {
@@ -164,8 +192,14 @@ public static class RepeatingBills
                 bill.PaidByUserId = series.PaidByUserId;
                 bill.Version++;
 
+                var billSplits = splitsByBillId.GetValueOrDefault(bill.Id) ?? new List<string>();
+
                 // Spent on the day the bank paid it, not the day the app was opened.
-                await BillSpending.ReconcileAsync(db, bill, bill.DueDate, cancellationToken);
+                var pending = await BillSpending.ReconcileAsync(db, bill, bill.DueDate, billSplits, cancellationToken);
+                if (pending is { } p)
+                {
+                    pendingExpenseSplits.Add(p);
+                }
             }
 
             series.AutoPaidThrough = today;
@@ -180,6 +214,7 @@ public static class RepeatingBills
             return;
         }
 
+        var latestSplits = splitsByBillId.GetValueOrDefault(latest.Id) ?? new List<string>();
         var taken = bills.Select(b => b.DueDate.Date).ToHashSet();
 
         foreach (var date in series.Schedule().DatesToCreate(series.LastDueDate, series.AnchorDay, today))
@@ -210,9 +245,17 @@ public static class RepeatingBills
             };
 
             db.Bills.Add(bill);
+            if (latestSplits.Count > 0)
+            {
+                pendingBillSplits.Add((bill, latestSplits));
+            }
 
             // Records the spending of a bill made paid, dated on its due date.
-            await BillSpending.ReconcileAsync(db, bill, date, cancellationToken);
+            var pending = await BillSpending.ReconcileAsync(db, bill, date, latestSplits, cancellationToken);
+            if (pending is { } p)
+            {
+                pendingExpenseSplits.Add(p);
+            }
         }
     }
 }

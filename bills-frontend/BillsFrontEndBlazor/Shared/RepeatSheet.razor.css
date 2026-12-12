@@ -1,0 +1,27 @@
+.lock-note {
+    align-items: center;
+    background: var(--sunken);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--muted);
+    display: flex;
+    font-size: .85rem;
+    gap: .45rem;
+    margin: 0 0 .85rem;
+    padding: .55rem .75rem;
+}
+
+.modal-header .btn-close {
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+}
+
+.modal-body ::deep .form-select,
+.modal-body .form-select {
+    min-height: 2.75rem;
+}
+
+.modal-footer .btn {
+    min-height: 2.75rem;
+}

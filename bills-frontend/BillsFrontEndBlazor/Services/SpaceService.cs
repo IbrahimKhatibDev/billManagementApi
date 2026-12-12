@@ -39,6 +39,7 @@ namespace BillsFrontEndBlazor.Services
         public string ToMessage() => Message ?? Status switch
         {
             HttpStatusCode.Unauthorized => "Your session has expired. Reload the page to sign in again.",
+            HttpStatusCode.Conflict => SpaceMessages.SettleBeforeLeaving,
             HttpStatusCode.NotFound => "That space no longer exists.",
             _ => "Could not leave the space. Is the API running?",
         };
@@ -125,20 +126,10 @@ namespace BillsFrontEndBlazor.Services
 
                 var body = await response.Content.ReadAsStringAsync(ct);
 
-                if (response.StatusCode == HttpStatusCode.Conflict && body.TrimStart().StartsWith('{'))
+                if (response.StatusCode == HttpStatusCode.Conflict
+                    && TryParseLeaveSpaceConflict(body, out var conflict))
                 {
-                    try
-                    {
-                        var conflict = JsonSerializer.Deserialize<LeaveSpaceConflict>(body, JsonSerializerOptions.Web);
-                        if (conflict is not null && !string.IsNullOrWhiteSpace(conflict.Message))
-                        {
-                            return new LeaveSpaceResult(false, response.StatusCode, conflict, conflict.Message);
-                        }
-                    }
-                    catch (JsonException)
-                    {
-                        // Fall through to generic error extraction.
-                    }
+                    return new LeaveSpaceResult(false, response.StatusCode, conflict, conflict!.Message);
                 }
 
                 return new LeaveSpaceResult(false, response.StatusCode, null, ExtractErrorMessage(body));
@@ -219,6 +210,73 @@ namespace BillsFrontEndBlazor.Services
             {
                 return new SpaceResult<T>(false, default, null, null);
             }
+        }
+
+        private static bool TryParseLeaveSpaceConflict(string body, out LeaveSpaceConflict? conflict)
+        {
+            conflict = null;
+            var trimmed = body.Trim();
+            if (!trimmed.StartsWith('{'))
+            {
+                return false;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(trimmed);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    return false;
+                }
+
+                // Only treat a 409 as a last-member delete confirmation when
+                // the payload explicitly carries billCount and expenseCount;
+                // ProblemDetails conflicts (e.g. SettleBeforeLeaving) must fall
+                // through to ExtractErrorMessage instead.
+                if (!TryGetInt32(root, "billCount", "BillCount", out var billCount)
+                    || !TryGetInt32(root, "expenseCount", "ExpenseCount", out var expenseCount))
+                {
+                    return false;
+                }
+
+                var message = TryGetString(root, "message", "Message");
+                if (string.IsNullOrWhiteSpace(message))
+                {
+                    return false;
+                }
+
+                conflict = new LeaveSpaceConflict(billCount, expenseCount, message);
+                return true;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+
+        private static bool TryGetInt32(JsonElement root, string camelName, string pascalName, out int value)
+        {
+            if ((root.TryGetProperty(camelName, out var prop) || root.TryGetProperty(pascalName, out prop))
+                && prop.ValueKind == JsonValueKind.Number
+                && prop.TryGetInt32(out value))
+            {
+                return true;
+            }
+
+            value = 0;
+            return false;
+        }
+
+        private static string? TryGetString(JsonElement root, string camelName, string pascalName)
+        {
+            if ((root.TryGetProperty(camelName, out var prop) || root.TryGetProperty(pascalName, out prop))
+                && prop.ValueKind == JsonValueKind.String)
+            {
+                return prop.GetString();
+            }
+
+            return null;
         }
 
         private static string? ExtractErrorMessage(string body)

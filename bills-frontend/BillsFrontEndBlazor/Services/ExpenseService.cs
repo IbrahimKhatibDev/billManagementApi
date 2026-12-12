@@ -26,6 +26,8 @@ namespace BillsFrontEndBlazor.Services
         public string ToMessage(string action) => this switch
         {
             { Status: HttpStatusCode.BadRequest or HttpStatusCode.Forbidden, Message: { } message } => message,
+            { Status: HttpStatusCode.Conflict, Message: SpaceMessages.LockedByFormerMember } =>
+                SpaceMessages.LockedByFormerMember,
             { Status: HttpStatusCode.Conflict } =>
                 "This expense changed since you opened it — it has been reloaded.",
             { Status: HttpStatusCode.NotFound } =>
@@ -90,7 +92,7 @@ namespace BillsFrontEndBlazor.Services
             : FirstFailure switch
             {
                 HttpStatusCode.NotFound => "They were already gone — the list has been refreshed.",
-                HttpStatusCode.Conflict => "Some were recorded by bills — change those bills instead.",
+                HttpStatusCode.Conflict => "Some couldn't be deleted because they belong to bills or involve a former member.",
                 HttpStatusCode.Unauthorized => "Your session has expired. Reload the page to sign in again.",
                 _ => "Is the API running?",
             };
@@ -230,7 +232,7 @@ namespace BillsFrontEndBlazor.Services
 
             try
             {
-                using var response = await SendJsonAsync(HttpMethod.Post, Route, expense, ct);
+                using var response = await SendJsonAsync(HttpMethod.Post, Route, ToDto(expense), ct);
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -266,7 +268,29 @@ namespace BillsFrontEndBlazor.Services
         }
 
         public Task<ExpenseWriteResult> UpdateAsync(Expense expense, CancellationToken ct = default)
-            => SendAsync(() => SendJsonAsync(HttpMethod.Put, $"{Route}/{expense.Id}", expense, ct), ct);
+            => SendAsync(() => SendJsonAsync(HttpMethod.Put, $"{Route}/{expense.Id}", ToDto(expense), ct), ct);
+
+        private Expense ToDto(Expense expense)
+        {
+            var isMoving = expense.TargetSpaceId is { } targetId && targetId != _spaces.ActiveSpaceId;
+            var includeSharedFields = !_spaces.IsPersonal && !isMoving;
+
+            return new Expense
+            {
+                Id = expense.Id,
+                Merchant = expense.Merchant,
+                Date = expense.Date,
+                Total = expense.Total,
+                Category = expense.Category,
+                Paid = expense.Paid,
+                BillId = expense.BillId,
+                Items = expense.Items.Select(i => new ExpenseItem { Name = i.Name, Amount = i.Amount }).ToList(),
+                PaidByUserId = includeSharedFields ? expense.PaidByUserId : null,
+                SplitUserIds = includeSharedFields ? expense.SplitUserIds?.ToList() : null,
+                TargetSpaceId = expense.TargetSpaceId,
+                Version = expense.Version,
+            };
+        }
 
         /// <summary>The one write an expense a bill recorded allows: its date.
         /// Only the date and the version travel — the rest follows the

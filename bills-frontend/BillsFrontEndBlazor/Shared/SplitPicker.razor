@@ -1,0 +1,221 @@
+@using BillsFrontEndBlazor.Models
+@using BillsMinimalApi.Contracts
+
+@{
+    var selectedSet = BuildSelectedSet(SelectedIds);
+    var memberIds = new HashSet<string>(Members.Select(m => m.UserId), StringComparer.Ordinal);
+    var formerCount = selectedSet.Count(id => !memberIds.Contains(id));
+    var labels = BuildMemberLabels(Members, CurrentUserId, markYou: true);
+    var summary = FormatSplitSummary(selectedSet.Count, Amount, includeShare: Amount != 0m);
+}
+
+<div class="split-picker">
+    <div class="split-head">
+        <span id="@_labelId" class="split-legend">@Label</span>
+        @if (!string.IsNullOrEmpty(summary))
+        {
+            <span class="split-summary" aria-live="polite">@summary</span>
+        }
+    </div>
+
+    <div class="split-chips" role="group" aria-labelledby="@_labelId">
+        @foreach (var member in Members)
+        {
+            var isSelected = selectedSet.Contains(member.UserId);
+            var isLastSelected = isSelected && selectedSet.Count <= 1;
+            var chipDisabled = Disabled || isLastSelected;
+            var memberLabel = labels.TryGetValue(member.UserId, out var resolved)
+                ? resolved
+                : member.DisplayName;
+
+            <label @key="member.UserId"
+                   class="split-chip @(isSelected ? "is-selected" : null) @(chipDisabled ? "is-disabled" : null)"
+                   title="@(isLastSelected && !Disabled ? "At least one person must stay in the split." : null)">
+                <input type="checkbox"
+                       checked="@isSelected"
+                       disabled="@chipDisabled"
+                       @onchange="@(() => ToggleAsync(member.UserId))" />
+                <span class="chip-label">@memberLabel</span>
+            </label>
+        }
+
+        @if (formerCount > 0)
+        {
+            <label class="split-chip is-selected is-disabled is-former"
+                   title="Member left this space.">
+                <input type="checkbox" checked disabled />
+                <span class="chip-label">
+                    @(formerCount == 1 ? "Former member" : $"{formerCount} former members")
+                </span>
+            </label>
+        }
+    </div>
+</div>
+
+@code {
+    private readonly string _labelId = $"split-label-{Guid.NewGuid():N}";
+    [Parameter]
+    public IReadOnlyList<SpaceMemberDto> Members { get; set; } = Array.Empty<SpaceMemberDto>();
+
+    [Parameter]
+    public IReadOnlyList<string>? SelectedIds { get; set; }
+
+    [Parameter]
+    public EventCallback<List<string>> SelectedIdsChanged { get; set; }
+
+    [Parameter]
+    public decimal Amount { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string? CurrentUserId { get; set; }
+
+    [Parameter]
+    public string Label { get; set; } = "Split with";
+
+    private async Task ToggleAsync(string userId)
+    {
+        if (Disabled)
+        {
+            return;
+        }
+
+        var next = BuildSelectedSet(SelectedIds);
+        if (next.Contains(userId))
+        {
+            if (next.Count <= 1)
+            {
+                return;
+            }
+
+            next.Remove(userId);
+        }
+        else
+        {
+            next.Add(userId);
+        }
+
+        var ordered = next.OrderBy(id => id, StringComparer.Ordinal).ToList();
+        await SelectedIdsChanged.InvokeAsync(ordered);
+    }
+
+    private static HashSet<string> BuildSelectedSet(IReadOnlyList<string>? selectedIds)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (selectedIds is null)
+        {
+            return set;
+        }
+
+        foreach (var id in selectedIds)
+        {
+            if (!string.IsNullOrWhiteSpace(id))
+            {
+                set.Add(id);
+            }
+        }
+
+        return set;
+    }
+
+    /// <summary>
+    /// Builds display labels for space members, appending <c> (email)</c> when
+    /// two members share a display name (case-insensitive) and optionally
+    /// appending <c> (you)</c> for the signed-in user.
+    /// </summary>
+    public static Dictionary<string, string> BuildMemberLabels(
+        IReadOnlyList<SpaceMemberDto>? members,
+        string? currentUserId = null,
+        bool markYou = false)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (members is null || members.Count == 0)
+        {
+            return result;
+        }
+
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var member in members)
+        {
+            counts[member.DisplayName] = counts.TryGetValue(member.DisplayName, out var count)
+                ? count + 1
+                : 1;
+        }
+
+        foreach (var member in members)
+        {
+            var duplicate = counts.TryGetValue(member.DisplayName, out var count) && count > 1;
+            var label = duplicate && !string.IsNullOrWhiteSpace(member.Email)
+                ? $"{member.DisplayName} ({member.Email})"
+                : member.DisplayName;
+
+            if (markYou
+                && currentUserId is not null
+                && string.Equals(member.UserId, currentUserId, StringComparison.Ordinal))
+            {
+                label = $"{label} (you)";
+            }
+
+            result[member.UserId] = label;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Resolves a payer's display name using disambiguated active-member labels
+    /// first, falling back to the API's <paramref name="fallbackName"/> (for
+    /// departed members).
+    /// </summary>
+    public static string? ResolvePayerLabel(
+        string? userId,
+        string? fallbackName,
+        IReadOnlyDictionary<string, string>? memberLabels)
+    {
+        if (!string.IsNullOrWhiteSpace(userId)
+            && memberLabels is not null
+            && memberLabels.TryGetValue(userId, out var resolved)
+            && !string.IsNullOrWhiteSpace(resolved))
+        {
+            return resolved;
+        }
+
+        return string.IsNullOrWhiteSpace(fallbackName) ? null : fallbackName;
+    }
+
+    /// <summary>
+    /// Formats a split summary such as <c>"3 ways · $40.00 each"</c>,
+    /// <c>"2 ways"</c>, or <c>"1 person · $40.00"</c>.
+    /// </summary>
+    public static string FormatSplitSummary(int count, decimal amount, bool includeShare)
+    {
+        if (count <= 0)
+        {
+            return string.Empty;
+        }
+
+        var absAmount = Math.Abs(amount);
+
+        if (count == 1)
+        {
+            return includeShare && absAmount > 0m
+                ? $"1 person · {Money.Format(absAmount)}"
+                : "1 person";
+        }
+
+        if (!includeShare || absAmount == 0m)
+        {
+            return $"{count} ways";
+        }
+
+        var perPerson = SharePerPerson(absAmount, count);
+        return $"{count} ways · {Money.Format(perPerson)} each";
+    }
+
+    public static decimal SharePerPerson(decimal amount, int count) =>
+        count <= 0
+            ? 0m
+            : decimal.Round(Math.Abs(amount) / count, 2, MidpointRounding.AwayFromZero);
+}

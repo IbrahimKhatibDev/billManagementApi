@@ -43,6 +43,7 @@ BillsMinimalApi/
 │   └── ExpenseDto.cs             the expense and its items
 ├── Endpoints/
 │   ├── AuthEndpoints.cs          /auth/register, /auth/login, GET/PUT /auth/me
+│   ├── BalanceEndpoints.cs       /restapi/balances and /restapi/settlements
 │   ├── BankAccountEndpoints.cs   the bank accounts route group
 │   ├── BillEndPoints.cs          the bills route group
 │   ├── ExpenseEndpoints.cs       the expenses route group
@@ -72,10 +73,13 @@ BillsMinimalApi/
 │   ├── BankRow.cs                one imported row, and what became of it
 │   ├── bill.cs                   the entity
 │   ├── BillSeries.cs             a repeating bill's schedule and anchor
+│   ├── BillSplit.cs              shared-space participant on a bill
 │   ├── Expense.cs                a purchase
 │   ├── ExpenseItem.cs            one line of a purchase
+│   ├── ExpenseSplit.cs           shared-space participant on an expense
 │   ├── ISpaceRecord.cs           contract for space-scoped entities
 │   ├── ReceiptPhoto.cs           stored receipt image bytes
+│   ├── Settlement.cs             recorded settle-up transfer in a shared space
 │   ├── Space.cs                  Personal or named shared space
 │   ├── SpaceInvite.cs            hashed single-use 7-day invite token
 │   └── SpaceMember.cs            user membership in a space
@@ -89,7 +93,9 @@ BillsMinimalApi/
 │   ├── RateLimitOptions.cs       the RateLimiting config section
 │   └── RateLimitSetup.cs         the limits and the 429 response
 ├── Spaces/
-│   └── InviteTokens.cs           CSPRNG token generation + SHA-256 hashing
+│   ├── InviteTokens.cs           CSPRNG token generation + SHA-256 hashing
+│   ├── SpaceBalances.cs          space balance queries and response builder
+│   └── SplitRules.cs             split validation, payer resolution, and former-member locks
 ├── Spending/BillSpending.cs      the rule that turns a paid bill into an expense
 ├── BillsMinimalApi.http          ready-made requests for VS Code / Rider
 └── Program.cs                    DI, migrate-on-startup, middleware
@@ -98,10 +104,11 @@ BillsMinimalApi/
 The request and response shapes for the list and summary endpoints live in
 `../BillsMinimalApi.Contracts/`, a small class library with no dependencies that
 this project and the Blazor UI both reference. Putting `BillQuery`,
-`PagedResult<T>`, `BillSummary` and `ReportRange` there — and, for the ledger,
-`ExpenseQuery`, `ExpenseSummary` and `SpendingCategory` — means the client builds
-its query string with the same type the server parses it into, so the two cannot
-drift apart silently.
+`PagedResult<T>`, `BillSummary` and `ReportRange` there — along with
+`ExpenseQuery`, `ExpenseSummary`, `SpendingCategory`, `BalanceDtos`, and the
+pure Stage 5b math (`SplitCalculator`, `BalanceCalculator`, `SettlementPlanner`)
+— means the client and server share the exact contracts and arithmetic, and the
+math is unit tested directly.
 
 ## Database
 
@@ -319,9 +326,9 @@ have at least one digit" is more useful than "invalid".
 
 ### Scoping is a property of the model
 
-`Bills`, `BillSeries`, `Expenses`, and `ReceiptPhotos` implement `ISpaceRecord`
-and carry a required `SpaceId` foreign key to `Spaces`. `AppDbContext` scopes
-every query against them in one line per entity:
+`Bills`, `BillSeries`, `Expenses`, `ReceiptPhotos`, and `Settlements` implement
+`ISpaceRecord` and carry a required `SpaceId` foreign key to `Spaces`.
+`AppDbContext` scopes every query against them in one line per entity:
 
 ```csharp
 bill.HasQueryFilter(b => b.SpaceId == _currentSpace.Id);
@@ -329,19 +336,22 @@ bill.HasQueryFilter(b => b.SpaceId == _currentSpace.Id);
 
 `SpaceResolutionMiddleware` runs immediately after `UseAuthorization()` for
 space-scoped routes (`/restapi/BillDtos`, `/restapi/expenses`,
-`/restapi/receipts`, `/restapi/receipt-photos`) and resolves `_currentSpace` from
-the optional `X-Space-Id` header:
+`/restapi/receipts`, `/restapi/receipt-photos`, `/restapi/balances`,
+`/restapi/settlements`) and resolves `_currentSpace` from the optional
+`X-Space-Id` header:
 
 - **Omitted or blank** — selects the caller's Personal space.
 - **Malformed** (non-integer or repeated header) — answers **400**.
 - **Non-existent space, or one the caller does not belong to** — answers
   **404** before any endpoint runs, never 403.
 
-Because EF appends the global query filter to *every* query touching those four
+Because EF appends the global query filter to *every* query touching those five
 tables — paged lists, `CountAsync`, `GroupBy` aggregates, and `FindAsync`/single
 lookups — asking for an id from another space answers **404** rather than 403,
 because 403 would confirm the row or space exists. When no space is resolved,
-`_currentSpace.Id` is `0`, so the filter fails closed and matches nothing.
+`_currentSpace.Id` is `0`, so the filter fails closed and matches nothing. `BillSplits`
+and `ExpenseSplits` link to `Bills` and `Expenses` with cascade delete (`UserId`
+uses `Restrict` so historical splits stay intact if needed).
 
 `SaveChanges` stamps `SpaceId` from `_currentSpace.Id` on insert alongside
 `CreateTime` and `Version`. Unlike `IOwnedRecord.OwnerId`, `SpaceId` is *not*
@@ -412,9 +422,12 @@ Bills live under one base route:
 | `GET` | `/restapi/BillDtos/{id}` | 200 | 400, 404 |
 | `POST` | `/restapi/BillDtos` | 201 + `Location` | 400, 404 |
 | `PUT` | `/restapi/BillDtos/{id}` | 200 | 400, **403**, 404, **409** |
-| `DELETE` | `/restapi/BillDtos/{id}` | 204 | 400, 404 |
+| `DELETE` | `/restapi/BillDtos/{id}` | 204 | 400, 404, **409** |
 | `PUT` | `/restapi/BillDtos/{id}/repeat` | 200 | 400, 404, **409** |
 | `DELETE` | `/restapi/BillDtos/{id}/repeat` | 204 | 400, 404 |
+| `GET` | `/restapi/balances` | 200 + balances, suggestions, settlements | 400, 404 |
+| `POST` | `/restapi/settlements` | 201 + `SettlementDto` | 400, 404 |
+| `DELETE` | `/restapi/settlements/{id}` | 204 | 400, 404, **409** |
 | `POST` | `/restapi/receipts/read` | 200 + a reading | 400, 404, **429** |
 | `POST` | `/restapi/expenses/{id}/photos` | 201 + photo ids | 400, 404, **409** |
 | `GET` | `/restapi/receipt-photos/{id}` | 200 + the image | 400, 404 |
@@ -425,9 +438,10 @@ Bills live under one base route:
 Every `/restapi` row also answers **401** without a bearer token — only
 `/auth/register`, `/auth/login` and the two `/health` routes are anonymous.
 Requests under `/restapi/BillDtos`, `/restapi/expenses`, `/restapi/receipts`,
-and `/restapi/receipt-photos` accept an optional `X-Space-Id` header (defaulting
-to Personal), answer **400** if the header is malformed, and answer **404** for
-a space you do not belong to or an item in another space, rather than 403. See
+`/restapi/receipt-photos`, `/restapi/balances`, and `/restapi/settlements` accept
+an optional `X-Space-Id` header (defaulting to Personal), answer **400** if the
+header is malformed, and answer **404** for a space you do not belong to or an
+item in another space, rather than 403. See
 [Scoping is a property of the model](#scoping-is-a-property-of-the-model).
 
 Every row except `/health/live` can also answer **429**; `RateLimiting:Auth`
@@ -786,8 +800,10 @@ Requests are validated (`AddValidation()` in `Program.cs` makes the
 `[Required]`/`[Range]` attributes on `BillDto` real): an empty `payeeName` or a
 `paymentDue` of zero or less returns **400** with a `ValidationProblemDetails`
 body and persists nothing. In a shared space, `isCardPayment: true` is refused
-with **400** (`SpaceMessages.NoCardPaymentInShared`), and `paid` stamps
-`paidByUserId` / `paidByName` from the authenticated user.
+with **400** (`SpaceMessages.NoCardPaymentInShared`), `splitUserIds` defaults to
+all current space members when omitted (`null`), and `paidByUserId` is writable
+for paid bills (must be a current member; defaults to the authenticated user).
+Personal spaces reject non-empty `splitUserIds` and foreign payers with **400**.
 
 ### PUT — update a bill, with optimistic concurrency
 
@@ -834,9 +850,21 @@ When it differs from the active `X-Space-Id`:
 
 - The bill must not belong to a repeating series (`400` `SpaceMessages.CannotMoveRepeating`).
 - The caller must belong to the target space (`404` otherwise).
+- A paid bill locked by a former member cannot be moved (`409` `SpaceMessages.LockedByFormerMember`).
 - A credit card payment bill (`isCardPayment`) cannot move into a shared space (`400` `SpaceMessages.NoCardPaymentInShared`).
 - A bill that was already paid in a shared space can only be moved out by the user who paid it (`403` `SpaceMessages.OnlyPayerCanMoveOut`).
-- If the bill has a bill-recorded expense, `BillSpending.ReconcileAsync` keeps its `SpaceId` and payer aligned in the same `SaveChanges`.
+- Moving into Personal clears `BillSplits`; moving into a shared space assigns all current target members by default (or validates explicit `splitUserIds`).
+- If the bill has a bill-recorded expense, `BillSpending.ReconcileAsync` keeps its `SpaceId`, payer, and `ExpenseSplits` aligned in the same `SaveChanges`.
+
+**Shared splits and departed-member financial lock.** On shared-space `PUT`
+(without moving spaces), `splitUserIds: null` preserves the existing split,
+`paidByUserId` is editable when paid (must be a current member), and reads
+include `splitUserIds`, `paidByUserId`, `paidByName`, and
+`isLockedByFormerMember`. Once a paid bill in a shared space involves someone who
+has left (either as payer or in `BillSplits`), `isLockedByFormerMember` is
+`true`: changing the amount, payer, or split, unpaying, moving spaces, or
+deleting returns **409** (`SpaceMessages.LockedByFormerMember`), while
+non-financial edits (payee, due date, category, card flag) remain allowed.
 
 ### DELETE — remove a bill
 
@@ -858,8 +886,11 @@ group.MapDelete("/{id:long}", async (long id, AppDbContext db) =>
 The spending ledger lives under a second route, with the same conventions as the
 bills: a bearer token is required, every query is scoped to the active space
 (`X-Space-Id`) by the same global query filter, and an expense in a space you
-do not belong to is **404**, never 403. Reads return `paidByUserId` and
-`paidByName` alongside `photoIds` (server-owned and ignored on input).
+do not belong to is **404**, never 403. Reads return `paidByUserId`,
+`paidByName`, `splitUserIds`, `isLockedByFormerMember`, and `photoIds`
+(`paidByName`, `isLockedByFormerMember`, and `photoIds` are server-owned and
+ignored on input; `paidByUserId` and `splitUserIds` are writable in shared
+spaces).
 
 ```
 /restapi/expenses
@@ -871,9 +902,9 @@ do not belong to is **404**, never 403. Reads return `paidByUserId` and
 | `GET` | `/restapi/expenses/summary` | The month's total and purchase count, its per-category totals, and what is pending across every month |
 | `GET` | `/restapi/expenses/{id}` | One expense with its items |
 | `POST` | `/restapi/expenses` | Create an expense; answers 201 with a `Location` |
-| `PUT` | `/restapi/expenses/{id}` | Replace the editable fields and the whole item list (and optionally move a standalone expense via `targetSpaceId`); 403 if moving someone else's paid item out of a shared space, 404 for unknown target space, 409 on a stale `version` or bill-recorded expense |
+| `PUT` | `/restapi/expenses/{id}` | Replace the editable fields and the whole item list (and optionally move a standalone expense via `targetSpaceId`); 403 if moving someone else's paid item out of a shared space, 404 for unknown target space, 409 on a stale `version`, bill-recorded expense, or former-member financial lock |
 | `PUT` | `/restapi/expenses/{id}/date` | Change only the date: `{ "date": "2026-10-15", "version": 3 }`; 409 on a stale `version`. The one write an expense recorded by a bill allows |
-| `DELETE` | `/restapi/expenses/{id}` | Delete an expense and its items; 204 |
+| `DELETE` | `/restapi/expenses/{id}` | Delete an expense and its items; 204, or 409 if bill-recorded or locked by a former member |
 | `POST` | `/restapi/expenses/paid` | Mark a set of expenses paid in one call: `{ "ids": [1, 2, 3] }` answers `{ "marked": 2, "skipped": 1 }` |
 
 **The list.** `month` is `yyyy-MM` and defaults to the current UTC month. With
@@ -908,9 +939,16 @@ spending and its category, and lowers the pending figure when it is pending.
 **Moving a standalone expense.** Passing `targetSpaceId` on `PUT /restapi/expenses/{id}`
 moves a standalone expense (`billId == null`) and atomically updates `SpaceId` on
 all of its `ReceiptPhotos` in one transaction without loading image bytes. A
-bill-recorded expense returns **409** (move the bill instead), a target space
-the caller does not belong to returns **404**, and moving someone else's paid
-expense out of a shared space returns **403** (`SpaceMessages.OnlyPayerCanMoveOut`).
+bill-recorded expense returns **409** (move the bill instead), an expense locked
+by a former member returns **409** (`SpaceMessages.LockedByFormerMember`), a
+target space the caller does not belong to returns **404**, and moving someone
+else's paid expense out of a shared space returns **403**
+(`SpaceMessages.OnlyPayerCanMoveOut`). Moving into Personal clears
+`ExpenseSplits`; moving into a shared space resets to all current target members
+unless `splitUserIds` is provided. On in-space shared `PUT`, changing `total`,
+`paidByUserId`, or `splitUserIds` when `isLockedByFormerMember` is true returns
+**409** (`SpaceMessages.LockedByFormerMember`), while non-financial edits
+(merchant, date, category, paid flag, items when total matches) remain allowed.
 
 **Validation** is the same 400 problem document as for bills: `merchant` is
 required and at most 255 characters, `date` is required, `total` must not be
@@ -1034,6 +1072,8 @@ has stopped:
 | `unit` | `0` for weeks, `1` for months. A year is 12 months |
 | `every` | 1 to 4 when the unit is weeks, 1 to 12 when it is months |
 | `paysItself` | The bank pays it, so the app marks each bill paid on its due date |
+| `paidByUserId` | In shared spaces, which member is recorded as payer when autopay marks a bill paid; null in Personal or when `paysItself` is false |
+| `paidByName` | Display name of `paidByUserId`. Read-only |
 | `nextDueDate` | The date of the next bill the series will make. Read-only |
 | `version` | The series' version, which `PUT /{id}/repeat` checks. Read-only |
 
@@ -1042,11 +1082,12 @@ A bill also carries `chargedToCard`. It cannot be set together with
 so both `POST` and `PUT` answer **400** if a request ticks the two.
 
 **`POST /restapi/BillDtos` with `repeat`** creates the bill and starts a series
-from it in one write. Only `unit`, `every` and `paysItself` are read; the other
-two are ignored.
+from it in one write. Only `unit`, `every`, `paysItself`, and (when `paysItself`
+is true) `paidByUserId` are read; the other three (`paidByName`, `nextDueDate`,
+and `version`) are ignored.
 
 **`PUT /restapi/BillDtos/{id}/repeat`** takes a `RepeatRequest` — `unit`, `every`,
-`paysItself` and `version` — and answers the bill. What it does depends on the
+`paysItself`, optional `paidByUserId`, and `version` — and answers the bill. What it does depends on the
 bill:
 
 - A bill in no series, or in one that has stopped, starts a new series from
@@ -1064,7 +1105,7 @@ expense, so the ledger does not change. Stopping a bill that does not repeat is
 not an error: it answers **204** and does nothing.
 
 **Catch-up.** There is no background job. An endpoint filter runs before every
-`GET` under `/restapi/BillDtos` and `/restapi/expenses`, so the Bills page, the
+`GET` under `/restapi/BillDtos`, `/restapi/expenses`, and `/restapi/balances`, so the Bills page, the
 dashboard, Spending and Reports all see repeating bills up to date. Most reads
 find nothing to do, and one query is all they cost. When there is work, it runs in
 one transaction, behind `pg_advisory_xact_lock` keyed on the space
@@ -1072,8 +1113,9 @@ one transaction, behind `pg_advisory_xact_lock` keyed on the space
 once: the first does the work and the rest wait, then find nothing left. For each
 series whose last date has come, or that pays itself and whose `autoPaidThrough` is
 before today, it makes a bill for every date up to today and for the first date
-after it, copying the latest bill's payee, amount, category and card flags — so a
-rent increase is one edit to the latest bill. A bill you moved onto a date already
+after it, copying the latest bill's payee, amount, category, card flags, and
+shared-space `BillSplits` — so a rent increase or split change is one edit to
+the latest bill. A bill you moved onto a date already
 stands for it, and a unique index on the series and the due date refuses two. A
 series left with no bill has nothing to copy and ends.
 
@@ -1082,8 +1124,9 @@ it; the next read tries again. The log line is fixed text plus the exception. It
 carries no payee, amount or series id.
 
 **Autopay.** In a series that `paysItself`, an unpaid bill is marked paid by the
-first catch-up on or after its due date, and its expense is dated that **due
-date**, not the day the app was opened. A bill made for a date that has already
+first catch-up on or after its due date, stamped with the series' `PaidByUserId`
+(falling back to the latest bill's payer or space creator if unset), and its
+expense is dated that **due date**, not the day the app was opened. A bill made for a date that has already
 come is paid when it is made. `autoPaidThrough` on the series is the last day
 autopay has covered, which is what keeps a bill you mark unpaid unpaid. A series
 starts with it at yesterday, so a bill that is already late when the series
@@ -1211,19 +1254,29 @@ amount or file name.
 | `GET` | `/restapi/spaces` | List the spaces you belong to (Personal first, then shared by name), with members and `version` |
 | `POST` | `/restapi/spaces` | Create a named shared space (`{"name": "..."}`, 1–60 chars); `201` with `SpaceDto` |
 | `PUT` | `/restapi/spaces/{id}` | Rename a shared space (`{"name": "...", "version": n}`); `400` on Personal or bad name, `404` for non-member, `409` on stale `version` |
-| `POST` | `/restapi/spaces/{id}/leave` | Leave a shared space (`204`, `400` on Personal, `404` for non-member); see last-member guard below |
+| `POST` | `/restapi/spaces/{id}/leave` | Leave a shared space (`204`, `400` on Personal, `404` for non-member, `409` if balance ≠ `$0.00` or last member); see guards below |
 | `GET` | `/restapi/spaces/{id}/invites` | List active (unused, uncancelled, unexpired) invites for a shared space; never returns raw tokens |
 | `POST` | `/restapi/spaces/{id}/invites` | Create a single-use 7-day invite link (`201` with raw `token` once); capped at 20 active invites per space (`400`) |
 | `DELETE` | `/restapi/spaces/{id}/invites/{inviteId}` | Cancel an invite (`204`, idempotent) |
 | `GET` | `/restapi/invites/{token}` | Preview an invite (`spaceId`, `spaceName`, `memberCount`, `alreadyMember`); `404` if invalid, used, cancelled or expired |
 | `POST` | `/restapi/invites/{token}/join` | Accept an invite (`spaceId`, `spaceName`, `alreadyMember`); idempotent `200` if already a member, `404` if invalid/used/cancelled/expired |
 
-- **Last-member delete guard.** `POST /restapi/spaces/{id}/leave` acquires
-  `pg_advisory_xact_lock(hashtext('space:{id}'))` so two concurrent leaves cannot
-  both miss the guard. When the caller is the last member, it returns **409**
-  with `LeaveSpaceConflict` (`billCount`, `expenseCount`, `message`) unless
-  `{"confirmDelete": true}` is sent, which deletes the space and cascades to its
-  bills, series, expenses, photos and invites.
+- **Leave-space guards & departure cleanup.** `POST /restapi/spaces/{id}/leave`
+  acquires `pg_advisory_xact_lock(hashtext('space:{id}'))` (shared with
+  `POST /restapi/invites/{token}/join`, `POST /restapi/settlements`,
+  `DELETE /restapi/settlements/{id}`, shared-space bill and expense writes,
+  repeating catch-up, and bank imports touching shared spaces) so concurrent
+  leaves, joins, settlements, and shared financial writes serialize per space.
+  When the caller is the last member, it
+  returns **409** with `LeaveSpaceConflict` (`billCount`, `expenseCount`,
+  `message`) unless `{"confirmDelete": true}` is sent, which deletes the space
+  and cascades to its bills, series, expenses, photos, settlements, and invites.
+  When other members remain, the caller's net balance must be `$0.00` —
+  otherwise it returns **409** (`SpaceMessages.SettleBeforeLeaving`). On a
+  valid departure, the leaver is stripped from all unpaid `BillSplits` (any
+  unpaid bill left with zero participants is reassigned to all remaining
+  members) and any active repeating `BillSeries` they paid has `PaysItself`
+  turned off and `PaidByUserId` cleared.
 - **Hashed single-use invite tokens.** `InviteTokens.Generate()` creates a
   256-bit CSPRNG URL-safe token; only its SHA-256 hex digest (`TokenHash`) is
   stored in `SpaceInvites`. `POST /restapi/invites/{token}/join` acquires the
@@ -1232,9 +1285,33 @@ amount or file name.
   ExpiresAt > now`). Invite preview and join are both covered by
   `RateLimiting:Auth` (10 requests/minute per IP).
 
+#### Splits, balances, and settlements
+
+| Method | Route | What it does |
+|---|---|---|
+| `GET` | `/restapi/balances` | Net balance per member, greedy fewest-payments suggestions, and settlement history newest first (`400` in Personal) |
+| `POST` | `/restapi/settlements` | Record a settle-up (`fromUserId`, `toUserId`, `amount > 0`, optional `date` and `note` up to 140 chars); `201` (`400` in Personal or invalid member/amount) |
+| `DELETE` | `/restapi/settlements/{id}` | Delete a settlement (`204`); `409` (`SpaceMessages.LockedByFormerMember`) if either party has left the space |
+
+- **Integer-cent rounding & fewest-payments planning.** `SplitCalculator.Divide`
+  in `BillsMinimalApi.Contracts` deduplicates and sorts participant IDs by
+  `StringComparer.Ordinal`, converts the total to integer cents (`AwayFromZero`),
+  and distributes any odd cent(s) (`|remainder|`) to the first participants in
+  ordinal order so shares always sum to the exact total (including negative
+  totals for refunds). `BalanceCalculator.Compute` aggregates shared expenses
+  (paid bills count through their synced `Expense`) and `Settlements`, and
+  `SettlementPlanner.Suggest` greedily matches the largest debtor with the
+  largest creditor (ordinal tiebreak) to produce a minimal transfer list.
+- **Advisory lock & privacy-safe logs.** `GET /restapi/balances` runs
+  `CatchUpFilter` first so autopay bills due today appear in balances
+  immediately. Both `POST` and `DELETE` on `/restapi/settlements` acquire
+  `pg_advisory_xact_lock(hashtext('space:{id}'))`, and `BillsMinimalApi.Balances`
+  logs only `SpaceId` and `SettlementId` — never member names, emails, notes,
+  or amounts.
+
 #### Migrations
 
-Four migrations bring the ledger, receipts, and shared spaces to the schema:
+Five migrations bring the ledger, receipts, shared spaces, and splits/balances to the schema:
 
 - **`AddBillCategory`** adds `Category` and `IsCardPayment` to `Bills`. Every
   bill that already exists becomes `Other`, and none is a card payment.
@@ -1250,6 +1327,11 @@ Four migrations bring the ledger, receipts, and shared spaces to the schema:
   local part), creates `Spaces`, `SpaceMembers` and `SpaceInvites`, provisions a
   Personal space for every existing user, and backfills `SpaceId` and
   `PaidByUserId` onto existing bills, series, expenses and receipt photos.
+- **`AddSplitsAndSettlements`** creates `BillSplits`, `ExpenseSplits`, and
+  `Settlements` (with `Amount > 0` and `FromUserId <> ToUserId` check
+  constraints) and backfills equal splits across all current space members for
+  every existing bill and expense in shared spaces (Personal spaces keep no
+  split rows).
 
 The demo seeder runs after the migrations, when there are no bills to backfill,
 so it applies the same rule to the paid bills it creates.
@@ -1278,12 +1360,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-1,263 tests across two projects, split by what they need to run:
+1,291 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 817 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 446 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 825 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 466 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1310,15 +1392,19 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-446 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+466 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their
 own, along with the bill-to-spending rules, the backfill (run against arranged
 data), and shared spaces: `X-Space-Id` scoping and `404` for non-member spaces,
 display names on register and `PUT /auth/me`, creating/renaming/leaving spaces
-with the last-member delete guard, single-use 7-day invite links and atomic join,
-moving non-repeating bills and expenses (with photos) between spaces, and
+with the `$0.00` balance guard, departure cleanup (unpaid splits & autopay), and
+last-member delete guard, single-use 7-day invite links and atomic join,
+moving non-repeating bills and expenses (with photos) between spaces, shared
+splits and editable payers (including repeating bill split inheritance and
+autopay payers), `GET /restapi/balances`, `POST / DELETE /restapi/settlements`,
+departed-member `409` financial locks, and
 cross-space bank CSV import matching. The rest cover the auth
 rules: registration and login, 401 without a bearer token, and one user getting
 **404** rather than 403 on another user's or non-member space's bill — for GET,

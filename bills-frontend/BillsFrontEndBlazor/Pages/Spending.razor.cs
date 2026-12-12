@@ -92,6 +92,9 @@ namespace BillsFrontEndBlazor.Pages
             IReadOnlyList<ScannedPhoto> Photos,
             long? SpaceId);
 
+        private IReadOnlyList<SpaceMemberDto> ActiveMembers =>
+            SpaceState.Active?.Members ?? (IReadOnlyList<SpaceMemberDto>)Array.Empty<SpaceMemberDto>();
+
         private IEnumerable<PendingUpload> VisiblePendingUploads =>
             _pendingUploads.Where(u => u.SpaceId == SpaceState.ActiveSpaceId);
 
@@ -202,7 +205,9 @@ namespace BillsFrontEndBlazor.Pages
 
                 // The bar's count and total would be lies if the set held rows
                 // the page is no longer showing.
-                _selectedIds.IntersectWith(_list.Items.Where(e => !e.IsFromBill).Select(e => e.Id));
+                _selectedIds.IntersectWith(_list.Items
+                    .Where(e => !e.IsFromBill && !e.IsLockedByFormerMember)
+                    .Select(e => e.Id));
                 _expandedIds.IntersectWith(_list.Items.Select(e => e.Id));
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -308,7 +313,7 @@ namespace BillsFrontEndBlazor.Pages
         {
             DisarmPaid();
 
-            if (expense.IsFromBill)
+            if (expense.IsFromBill || expense.IsLockedByFormerMember)
             {
                 return;
             }
@@ -466,6 +471,7 @@ namespace BillsFrontEndBlazor.Pages
             // back — DateTime.Today would be local midnight and could land on
             // yesterday. See Bills.razor.cs's OpenCreateModal.
             _form = new Expense { Date = _today, Paid = true };
+            ApplyNewSharedDefaults(_form);
             _formIsNew = true;
             _formFromBill = false;
             _formPhotos = null;
@@ -536,6 +542,7 @@ namespace BillsFrontEndBlazor.Pages
                     .Select(i => new ExpenseItem { Name = i.Name, Amount = i.Amount })
                     .ToList(),
             };
+            ApplyNewSharedDefaults(_form);
 
             _formIsNew = true;
             _formFromBill = false;
@@ -772,9 +779,24 @@ namespace BillsFrontEndBlazor.Pages
             return month == _month ? null : month;
         }
 
+        private void ApplyNewSharedDefaults(Expense expense)
+        {
+            if (SpaceState.IsPersonal)
+            {
+                return;
+            }
+
+            var members = ActiveMembers;
+            expense.PaidByUserId = SpaceState.Me?.Id ?? members.FirstOrDefault()?.UserId;
+            expense.SplitUserIds = members
+                .Select(m => m.UserId)
+                .OrderBy(id => id, StringComparer.Ordinal)
+                .ToList();
+        }
+
         private async Task DeleteFormExpenseAsync()
         {
-            if (_form is not { } form || _isSaving)
+            if (_form is not { } form || _isSaving || form.IsLockedByFormerMember)
             {
                 return;
             }
@@ -795,6 +817,11 @@ namespace BillsFrontEndBlazor.Pages
                 }
 
                 Toasts.ShowError(result.ToMessage("delete"));
+
+                if (result.IsConflict && await Expenses.GetExpenseAsync(form.Id) is { } fresh)
+                {
+                    _form = fresh;
+                }
             }
             finally
             {

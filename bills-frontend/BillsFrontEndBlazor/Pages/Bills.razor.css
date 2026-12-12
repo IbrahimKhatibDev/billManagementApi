@@ -158,6 +158,33 @@
     text-underline-offset: 3px;
 }
 
+/* EditForm renders the <form> between .modal-content and header/body/footer —
+   mirror ExpenseForm so modal-dialog-scrollable keeps the footer pinned on
+   phones when shared split controls make the form taller. */
+.modal-content ::deep form {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.modal-header .btn-close {
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+}
+
+.modal-body .form-control,
+.modal-body .form-select,
+.modal-body ::deep .form-select {
+    min-height: 2.75rem;
+}
+
+.modal-footer .btn {
+    min-height: 2.75rem;
+}
+
 /* The narrow layout, last in the file so it wins on order — every rule below is
    overriding one stated above it at the same specificity. */
 @container (max-width: 34rem) {

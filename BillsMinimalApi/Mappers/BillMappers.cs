@@ -7,7 +7,12 @@ namespace BillsMinimalApi.Mappers;
 
 public static class BillMapper
 {
-    public static BillDto ToDto(Bill entity, string? paidByName = null) => new()
+    public static BillDto ToDto(
+        Bill entity,
+        string? paidByName = null,
+        string? repeatPaidByName = null,
+        List<string>? splitUserIds = null,
+        bool isLockedByFormerMember = false) => new()
     {
         Id = entity.Id,
         PayeeName = entity.PayeeName,
@@ -17,9 +22,11 @@ public static class BillMapper
         Category = entity.Category,
         IsCardPayment = entity.IsCardPayment,
         ChargedToCard = entity.ChargedToCard,
-        Repeat = ToRepeat(entity.Series),
+        Repeat = ToRepeat(entity.Series, repeatPaidByName),
         PaidByUserId = entity.PaidByUserId,
         PaidByName = entity.PaidByUserId is null ? null : paidByName,
+        SplitUserIds = splitUserIds is { Count: > 0 } ? splitUserIds : null,
+        IsLockedByFormerMember = isLockedByFormerMember,
         Version = entity.Version
     };
 
@@ -29,7 +36,7 @@ public static class BillMapper
     /// it. Never throws: one row that could not be mapped would break every read
     /// of the bills.
     /// </summary>
-    public static BillRepeat? ToRepeat(BillSeries? series)
+    public static BillRepeat? ToRepeat(BillSeries? series, string? paidByName = null)
     {
         if (series is null || series.Stopped)
         {
@@ -43,6 +50,8 @@ public static class BillMapper
             Unit = series.Unit,
             Every = series.Every,
             PaysItself = series.PaysItself,
+            PaidByUserId = series.PaidByUserId,
+            PaidByName = series.PaidByUserId is null ? null : paidByName,
 
             // The routes refuse any schedule that reaches past 31 December 9999,
             // so the fallback only guards against a row written some other way.

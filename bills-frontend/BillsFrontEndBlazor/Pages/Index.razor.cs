@@ -28,14 +28,24 @@ namespace BillsFrontEndBlazor.Pages
         [Inject]
         public SpaceState SpaceState { get; set; } = default!;
 
+        [Inject]
+        public BalanceService BalanceService { get; set; } = default!;
+
         /// <summary>Stands in until the first response lands, so the markup can
         /// read a summary without a null check per section.</summary>
         private static readonly BillSummary NoData = new();
 
         private BillSummary? _summary;
+        private BalancesResponse? _balances;
 
         private bool _isLoading = true;
         private bool _loadFailed;
+        private bool _balancesLoading;
+        private bool _balancesLoadFailed;
+
+        private bool _settleSheetOpen;
+        private SuggestedSettlementDto? _settleSuggestion;
+        private long? _deletingSettlementId;
 
         /// <summary>The date the figures were computed against — the server's,
         /// from <see cref="BillSummary.AsOf"/>, so the timeline's "now" marker
@@ -77,6 +87,7 @@ namespace BillsFrontEndBlazor.Pages
         /// same way and for the same reason.
         /// </summary>
         private int _loadGeneration;
+        private int _balancesGeneration;
         private bool _disposed;
 
         private BillSummary Summary => _summary ?? NoData;
@@ -110,6 +121,12 @@ namespace BillsFrontEndBlazor.Pages
                 }
 
                 _busyId = null;
+                _balances = null;
+                _balancesLoading = false;
+                _balancesLoadFailed = false;
+                _settleSheetOpen = false;
+                _settleSuggestion = null;
+                _deletingSettlementId = null;
                 _animationGeneration++;
                 await LoadStatsAsync();
             });
@@ -136,18 +153,41 @@ namespace BillsFrontEndBlazor.Pages
         private async Task LoadStatsAsync()
         {
             var generation = ++_loadGeneration;
+            var balancesGeneration = ++_balancesGeneration;
+            var isPersonal = SpaceState.IsPersonal;
+            var expectedSpaceId = SpaceState.ActiveSpaceId;
 
             _isLoading = true;
             _loadFailed = false;
+
+            if (isPersonal)
+            {
+                _balances = null;
+                _balancesLoading = false;
+                _balancesLoadFailed = false;
+                _settleSheetOpen = false;
+                _settleSuggestion = null;
+                _deletingSettlementId = null;
+            }
+            else
+            {
+                _balancesLoading = true;
+                _balancesLoadFailed = false;
+            }
+
             StateHasChanged();
+
+            // No window: the Overview is about everything on record, so it
+            // asks for the unbounded summary. In shared spaces, balances load
+            // alongside it; in Personal, /restapi/balances is skipped entirely.
+            var summaryTask = BillService.GetSummaryAsync(from: null, to: null);
+            var balancesTask = isPersonal ? null : BalanceService.GetBalancesAsync();
 
             try
             {
-                // No window: the Overview is about everything on record, so it
-                // asks for the unbounded summary.
-                var summary = await BillService.GetSummaryAsync(from: null, to: null);
+                var summary = await summaryTask;
 
-                if (generation != _loadGeneration)
+                if (_disposed || generation != _loadGeneration || expectedSpaceId != SpaceState.ActiveSpaceId)
                 {
                     return;
                 }
@@ -157,7 +197,7 @@ namespace BillsFrontEndBlazor.Pages
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             {
-                if (generation != _loadGeneration)
+                if (_disposed || generation != _loadGeneration || expectedSpaceId != SpaceState.ActiveSpaceId)
                 {
                     return;
                 }
@@ -174,9 +214,160 @@ namespace BillsFrontEndBlazor.Pages
             {
                 // A superseded load must not clear the spinner: the load that
                 // replaced it is still running.
-                if (generation == _loadGeneration)
+                if (!_disposed && generation == _loadGeneration)
                 {
                     _isLoading = false;
+                    StateHasChanged();
+                }
+            }
+
+            if (balancesTask is not null)
+            {
+                try
+                {
+                    var balancesResult = await balancesTask;
+
+                    if (_disposed
+                        || balancesGeneration != _balancesGeneration
+                        || expectedSpaceId != SpaceState.ActiveSpaceId
+                        || SpaceState.IsPersonal)
+                    {
+                        return;
+                    }
+
+                    ApplyBalancesResult(balancesResult);
+                }
+                finally
+                {
+                    if (!_disposed && balancesGeneration == _balancesGeneration)
+                    {
+                        _balancesLoading = false;
+                        StateHasChanged();
+                    }
+                }
+            }
+        }
+
+        private async Task ReloadBalancesAsync()
+        {
+            if (_disposed || SpaceState.IsPersonal)
+            {
+                _balances = null;
+                _balancesLoading = false;
+                _balancesLoadFailed = false;
+                return;
+            }
+
+            var balancesGeneration = ++_balancesGeneration;
+            var expectedSpaceId = SpaceState.ActiveSpaceId;
+
+            _balancesLoading = true;
+            _balancesLoadFailed = false;
+            StateHasChanged();
+
+            try
+            {
+                var result = await BalanceService.GetBalancesAsync();
+
+                if (_disposed
+                    || balancesGeneration != _balancesGeneration
+                    || expectedSpaceId != SpaceState.ActiveSpaceId
+                    || SpaceState.IsPersonal)
+                {
+                    return;
+                }
+
+                ApplyBalancesResult(result);
+            }
+            finally
+            {
+                if (!_disposed && balancesGeneration == _balancesGeneration)
+                {
+                    _balancesLoading = false;
+                    StateHasChanged();
+                }
+            }
+        }
+
+        private void ApplyBalancesResult(BalanceResult<BalancesResponse> result)
+        {
+            if (result.Success && result.Value is not null)
+            {
+                _balances = result.Value;
+                _balancesLoadFailed = false;
+                return;
+            }
+
+            _balancesLoadFailed = true;
+            if (_balances is not null)
+            {
+                Toasts.ShowError(result.ToMessage("Could not load balances."));
+            }
+        }
+
+        private void OpenSettleUp(SuggestedSettlementDto? suggestion)
+        {
+            if (SpaceState.IsPersonal)
+            {
+                return;
+            }
+
+            _settleSuggestion = suggestion;
+            _settleSheetOpen = true;
+        }
+
+        private void CloseSettleUp()
+        {
+            _settleSheetOpen = false;
+            _settleSuggestion = null;
+        }
+
+        private async Task OnSettlementSavedAsync()
+        {
+            _settleSheetOpen = false;
+            _settleSuggestion = null;
+            await ReloadBalancesAsync();
+        }
+
+        private async Task DeleteSettlementAsync(SettlementDto settlement)
+        {
+            if (_deletingSettlementId is not null || SpaceState.IsPersonal || settlement.IsLocked)
+            {
+                return;
+            }
+
+            var expectedSpaceId = SpaceState.ActiveSpaceId;
+            _deletingSettlementId = settlement.Id;
+            StateHasChanged();
+
+            try
+            {
+                var result = await BalanceService.DeleteSettlementAsync(settlement.Id);
+
+                if (_disposed || expectedSpaceId != SpaceState.ActiveSpaceId || SpaceState.IsPersonal)
+                {
+                    return;
+                }
+
+                if (result.Success)
+                {
+                    Toasts.ShowSuccess("Settle-up deleted");
+                    await ReloadBalancesAsync();
+                    return;
+                }
+
+                Toasts.ShowError(result.ToMessage("Could not delete the settle-up."));
+
+                if (result.IsConflict || result.IsNotFound)
+                {
+                    await ReloadBalancesAsync();
+                }
+            }
+            finally
+            {
+                if (!_disposed && expectedSpaceId == SpaceState.ActiveSpaceId)
+                {
+                    _deletingSettlementId = null;
                     StateHasChanged();
                 }
             }

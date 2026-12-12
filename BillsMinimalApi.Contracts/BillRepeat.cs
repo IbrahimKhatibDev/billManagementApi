@@ -13,6 +13,10 @@ public sealed class BillRepeat
 
     public bool PaysItself { get; set; }
 
+    public string? PaidByUserId { get; set; }
+
+    public string? PaidByName { get; set; }
+
     /// <summary>Read-only: the date of the next bill the series will make.
     /// Ignored on POST.</summary>
     public DateTime NextDueDate { get; set; }
@@ -32,6 +36,8 @@ public sealed class RepeatRequest
     public int Every { get; set; }
 
     public bool PaysItself { get; set; }
+
+    public string? PaidByUserId { get; set; }
 
     /// <summary>The series' version when the bill already repeats; null when
     /// this starts a series.</summary>

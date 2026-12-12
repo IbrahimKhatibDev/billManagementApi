@@ -66,13 +66,21 @@ namespace BillsFrontEndBlazor.Models
         /// API; it ignores whatever is sent back.</summary>
         public long[] PhotoIds { get; set; } = Array.Empty<long>();
 
-        /// <summary>The user who paid this expense. Filled by the API; ignored
-        /// on input.</summary>
+        /// <summary>The user who paid this expense. Writable on shared-space
+        /// expenses; server-owned in Personal.</summary>
         public string? PaidByUserId { get; set; }
 
         /// <summary>Display name of <see cref="PaidByUserId"/>. Filled by the
         /// API; ignored on input.</summary>
         public string? PaidByName { get; set; }
+
+        /// <summary>Space members sharing this expense, sorted by user id. Null
+        /// in Personal spaces.</summary>
+        public List<string>? SplitUserIds { get; set; }
+
+        /// <summary>True when this expense in a shared space involves a former
+        /// member, locking financial edits. Read-only.</summary>
+        public bool IsLockedByFormerMember { get; set; }
 
         /// <summary>Optional destination space on <c>PUT /restapi/expenses/{id}</c>
         /// to move a standalone expense between spaces.</summary>
@@ -100,6 +108,8 @@ namespace BillsFrontEndBlazor.Models
             BillId = BillId,
             PaidByUserId = PaidByUserId,
             PaidByName = PaidByName,
+            SplitUserIds = SplitUserIds?.ToList(),
+            IsLockedByFormerMember = IsLockedByFormerMember,
             Version = Version,
             PhotoIds = PhotoIds.ToArray(),
             Items = Items.Select(i => new ExpenseItem { Name = i.Name, Amount = i.Amount }).ToList(),

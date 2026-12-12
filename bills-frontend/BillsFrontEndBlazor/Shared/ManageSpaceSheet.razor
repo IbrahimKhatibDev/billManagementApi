@@ -173,6 +173,13 @@
 
                     @* Leave space section *@
                     <section class="manage-section manage-danger">
+                        @if (_leaveError is not null)
+                        {
+                            <div class="alert alert-danger py-2 px-3 mb-3" role="alert">
+                                @_leaveError
+                            </div>
+                        }
+
                         @if (_leaveState == LeavePrompt.None)
                         {
                             <button type="button"
@@ -259,6 +266,7 @@
 
     private string _name = string.Empty;
     private string? _error;
+    private string? _leaveError;
 
     private bool _renaming;
     private bool _loadingInvites;
@@ -300,6 +308,7 @@
 
         _name = space.Name;
         _error = null;
+        _leaveError = null;
         _createdInvite = null;
         _leaveState = LeavePrompt.None;
         _deleteConflict = null;
@@ -480,6 +489,7 @@
         }
 
         _error = null;
+        _leaveError = null;
         _deleteConflict = null;
         _leaveState = LeavePrompt.Regular;
     }
@@ -488,6 +498,7 @@
     {
         _leaveState = LeavePrompt.None;
         _deleteConflict = null;
+        _leaveError = null;
     }
 
     private async Task ConfirmLeaveAsync()
@@ -499,6 +510,7 @@
 
         _leaving = true;
         _error = null;
+        _leaveError = null;
 
         try
         {
@@ -528,7 +540,11 @@
                 return;
             }
 
-            _error = result.ToMessage();
+            // Non-last-member balance refusal (409 SettleBeforeLeaving) or
+            // other leave error: close the confirmation box and show the reason
+            // right beside the Leave button so phone users see it immediately.
+            _leaveState = LeavePrompt.None;
+            _leaveError = result.ToMessage();
         }
         finally
         {
@@ -545,6 +561,7 @@
 
         _leaving = true;
         _error = null;
+        _leaveError = null;
 
         try
         {
@@ -559,7 +576,7 @@
                 return;
             }
 
-            _error = result.ToMessage();
+            _leaveError = result.ToMessage();
         }
         finally
         {

@@ -1,0 +1,430 @@
+/* Phone-first card using the Overview's existing Nocturne/Bootstrap tokens.
+   Base rules target 320px-390px containers; container queries widen cleanly
+   for tablet and desktop without overflowing narrow screens. */
+.balances {
+    background: var(--surface);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius-lg);
+    container-type: inline-size;
+    padding: 1rem;
+}
+
+.head {
+    display: flex;
+    flex-direction: column;
+    gap: .65rem;
+}
+
+.head-copy {
+    min-width: 0;
+}
+
+.title {
+    color: var(--text);
+    font-size: 1rem;
+    font-weight: 600;
+    margin: 0;
+}
+
+.subtitle {
+    color: var(--muted);
+    font-size: .85rem;
+    margin: .15rem 0 0;
+}
+
+.record-btn {
+    align-items: center;
+    background: none;
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--muted);
+    cursor: pointer;
+    display: inline-flex;
+    font-size: .875rem;
+    gap: .4rem;
+    justify-content: center;
+    min-height: 2.75rem;
+    padding: .45rem .85rem;
+    width: 100%;
+}
+
+.record-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.record-btn:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+.status-note {
+    color: var(--muted);
+    font-size: .875rem;
+    margin: .9rem 0 0;
+}
+
+.error-row {
+    align-items: center;
+    border: var(--border-width) solid var(--late);
+    border-radius: var(--radius);
+    color: var(--late);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: .875rem;
+    gap: .65rem;
+    justify-content: space-between;
+    margin-top: .9rem;
+    padding: .65rem .85rem;
+}
+
+.retry-btn {
+    align-items: center;
+    background: none;
+    border: var(--border-width) solid var(--late);
+    border-radius: var(--radius);
+    color: var(--late);
+    cursor: pointer;
+    display: inline-flex;
+    font-size: .85rem;
+    gap: .35rem;
+    min-height: 2.75rem;
+    padding: .35rem .75rem;
+}
+
+.all-settled {
+    align-items: center;
+    background: var(--sunken);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text);
+    display: inline-flex;
+    font-size: .9rem;
+    font-weight: 500;
+    gap: .45rem;
+    margin-top: .9rem;
+    max-width: 100%;
+    padding: .5rem .85rem;
+}
+
+.all-settled ::deep i {
+    color: var(--ok);
+    flex: 0 0 auto;
+}
+
+.member-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+    list-style: none;
+    margin: .9rem 0 0;
+    padding: 0;
+}
+
+.pill {
+    background: var(--sunken);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text);
+    font-size: .875rem;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    padding: .42rem .75rem;
+}
+
+.pill.is-owed {
+    border-color: var(--accent);
+}
+
+.pill.is-owed .pill-amount {
+    color: var(--accent-text);
+}
+
+.pill.owes {
+    border-color: var(--late);
+}
+
+.pill.owes .pill-amount {
+    color: var(--late);
+}
+
+.pill.settled {
+    color: var(--muted);
+}
+
+.pill-amount {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+}
+
+.suggestions {
+    border-top: var(--border-width) solid var(--border);
+    margin-top: 1rem;
+    padding-top: .85rem;
+}
+
+.subhead {
+    color: var(--faint);
+    font-size: .72rem;
+    font-weight: 600;
+    letter-spacing: .08em;
+    margin: 0 0 .35rem;
+    text-transform: uppercase;
+}
+
+.suggestion-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.suggestion-row {
+    align-items: center;
+    border-top: var(--border-width) solid var(--border);
+    display: grid;
+    gap: .75rem;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: .65rem 0;
+}
+
+.suggestion-row:first-child {
+    border-top: 0;
+    padding-top: .3rem;
+}
+
+.suggestion-row:last-child {
+    padding-bottom: 0;
+}
+
+.suggestion-main {
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    min-width: 0;
+}
+
+.suggestion-transfer {
+    color: var(--text);
+    font-size: .925rem;
+    overflow-wrap: anywhere;
+}
+
+.suggestion-amount {
+    color: var(--text);
+    font-size: .925rem;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+}
+
+.settle-btn {
+    align-items: center;
+    background: none;
+    border: var(--border-width) solid var(--accent);
+    border-radius: var(--radius);
+    color: var(--accent-text);
+    cursor: pointer;
+    display: inline-flex;
+    font-size: .875rem;
+    font-weight: 500;
+    justify-content: center;
+    min-height: 2.75rem;
+    min-width: 4.75rem;
+    padding: .45rem .9rem;
+    white-space: nowrap;
+}
+
+.settle-btn:hover:not(:disabled) {
+    background: var(--sunken);
+}
+
+.settle-btn:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+.settlements-section {
+    border-top: var(--border-width) solid var(--border);
+    margin-top: 1rem;
+    padding-top: .45rem;
+}
+
+.settlements-toggle {
+    align-items: center;
+    background: none;
+    border: 0;
+    border-radius: var(--radius);
+    color: var(--muted);
+    cursor: pointer;
+    display: inline-flex;
+    font-size: .875rem;
+    font-weight: 500;
+    gap: .4rem;
+    min-height: 2.75rem;
+    padding: .35rem .25rem;
+    text-align: left;
+}
+
+.settlements-toggle:hover {
+    color: var(--text);
+}
+
+.settlement-list {
+    list-style: none;
+    margin: .25rem 0 0;
+    padding: 0;
+}
+
+.settlement-row {
+    border-top: var(--border-width) solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    padding: .65rem 0;
+}
+
+.settlement-row:first-child {
+    border-top: 0;
+    padding-top: .25rem;
+}
+
+.settlement-row:last-child {
+    padding-bottom: 0;
+}
+
+.settlement-info {
+    min-width: 0;
+}
+
+.settlement-line {
+    color: var(--text);
+    font-size: .875rem;
+    overflow-wrap: anywhere;
+}
+
+.settlement-amount {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+}
+
+.settlement-note {
+    color: var(--muted);
+    font-size: .8125rem;
+    margin: .2rem 0 0;
+    overflow-wrap: anywhere;
+}
+
+.settlement-actions {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+}
+
+.delete-btn,
+.confirm-cancel-btn,
+.confirm-delete-btn {
+    align-items: center;
+    border-radius: var(--radius);
+    cursor: pointer;
+    display: inline-flex;
+    font-size: .825rem;
+    gap: .35rem;
+    justify-content: center;
+    min-height: 2.75rem;
+    padding: .35rem .75rem;
+}
+
+.delete-btn,
+.confirm-cancel-btn {
+    background: none;
+    border: var(--border-width) solid var(--border);
+    color: var(--muted);
+}
+
+.delete-btn:hover:not(:disabled) {
+    border-color: var(--late);
+    color: var(--late);
+}
+
+.confirm-cancel-btn:hover:not(:disabled) {
+    color: var(--text);
+}
+
+.confirm-delete-btn {
+    background: none;
+    border: var(--border-width) solid var(--late);
+    color: var(--late);
+    font-weight: 500;
+}
+
+.confirm-delete-btn:hover:not(:disabled) {
+    background: var(--sunken);
+}
+
+.delete-btn:disabled,
+.confirm-cancel-btn:disabled,
+.confirm-delete-btn:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
+.delete-prompt {
+    color: var(--muted);
+    font-size: .825rem;
+}
+
+.locked-badge {
+    align-items: center;
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--faint);
+    display: inline-flex;
+    font-size: .8rem;
+    gap: .3rem;
+    padding: .35rem .6rem;
+}
+
+.locked-badge:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+@container (min-width: 32rem) {
+    .balances {
+        padding: 1.25rem 1.5rem;
+    }
+
+    .head {
+        align-items: flex-start;
+        flex-direction: row;
+        justify-content: space-between;
+    }
+
+    .record-btn {
+        flex: 0 0 auto;
+        width: auto;
+    }
+
+    .suggestion-main {
+        align-items: baseline;
+        flex-direction: row;
+        gap: 1rem;
+        justify-content: space-between;
+    }
+
+    .settlement-row {
+        align-items: center;
+        flex-direction: row;
+        gap: 1rem;
+        justify-content: space-between;
+    }
+
+    .settlement-info {
+        flex: 1 1 auto;
+    }
+
+    .settlement-actions {
+        flex: 0 0 auto;
+        justify-content: flex-end;
+    }
+}

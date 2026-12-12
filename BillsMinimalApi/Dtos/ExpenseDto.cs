@@ -38,13 +38,22 @@ public class ExpenseDto
     /// removed through their own routes.</summary>
     public long[] PhotoIds { get; set; } = Array.Empty<long>();
 
-    /// <summary>The user who paid this expense. Server-owned: filled on reads
-    /// and ignored on input.</summary>
+    /// <summary>The user who paid this expense. Writable on shared-space
+    /// expenses; caller-only in Personal spaces.</summary>
     public string? PaidByUserId { get; set; }
 
     /// <summary>Display name of <see cref="PaidByUserId"/>. Server-owned:
     /// filled on reads and ignored on input.</summary>
     public string? PaidByName { get; set; }
+
+    /// <summary>Space members sharing this expense, sorted by user id. Null in
+    /// Personal spaces. On POST in a shared space, null defaults to all current
+    /// members; on PUT without a space move, null preserves the existing split.</summary>
+    public List<string>? SplitUserIds { get; set; }
+
+    /// <summary>True when this expense in a shared space involves a former
+    /// member, locking financial edits. Read-only.</summary>
+    public bool IsLockedByFormerMember { get; set; }
 
     /// <summary>Optional destination space on <c>PUT /restapi/expenses/{id}</c>
     /// to move a standalone expense (and its receipt photos) between spaces.

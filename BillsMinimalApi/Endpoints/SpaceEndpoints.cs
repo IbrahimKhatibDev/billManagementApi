@@ -2,6 +2,7 @@ using BillsMinimalApi.Auth;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Spaces;
 using Microsoft.EntityFrameworkCore;
 
 namespace BillsMinimalApi.Endpoints;
@@ -169,6 +170,7 @@ public static class SpaceEndpoints
             long id,
             AppDbContext db,
             ICurrentUser currentUser,
+            TimeProvider time,
             ILoggerFactory loggers,
             CancellationToken cancellationToken,
             LeaveSpaceRequest? request = null) =>
@@ -177,16 +179,18 @@ public static class SpaceEndpoints
                 return Results.Unauthorized();
 
             var confirmDelete = request?.ConfirmDelete ?? false;
+            var now = time.GetUtcNow().UtcDateTime;
             var strategy = db.Database.CreateExecutionStrategy();
             var lockKey = FormattableString.Invariant($"space:{id}");
 
-            return await strategy.ExecuteAsync(async ct =>
+            var outcome = await strategy.ExecuteAsync(async ct =>
             {
                 db.ChangeTracker.Clear();
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
-                // Serialise concurrent leave requests for the same space so two
-                // members leaving at once cannot both miss the last-member guard.
+                // Serialise concurrent leave and settlement requests for the same
+                // space so two members leaving at once cannot miss the last-member
+                // guard or race with a settlement changing their balance.
                 await db.Database.ExecuteSqlAsync(
                     $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))",
                     ct);
@@ -199,14 +203,14 @@ public static class SpaceEndpoints
                 ).SingleOrDefaultAsync(ct);
 
                 if (space is null)
-                    return Results.NotFound();
+                    return (Result: Results.NotFound(), DeletedSpace: false, LeftSpace: false, BillCount: 0, ExpenseCount: 0);
 
                 if (space.IsPersonal)
-                    return Results.BadRequest(SpaceMessages.PersonalReadOnly);
+                    return (Result: Results.BadRequest(SpaceMessages.PersonalReadOnly), DeletedSpace: false, LeftSpace: false, BillCount: 0, ExpenseCount: 0);
 
-                var memberCount = await db.SpaceMembers.CountAsync(m => m.SpaceId == id, ct);
+                var memberIds = await SplitRules.LoadMemberIdsAsync(db, id, ct);
 
-                if (memberCount <= 1)
+                if (memberIds.Count <= 1)
                 {
                     // /restapi/spaces is not scoped by X-Space-Id, so _currentSpace.Id
                     // is 0; bypass the global filter and scope explicitly by SpaceId.
@@ -222,10 +226,15 @@ public static class SpaceEndpoints
                     {
                         var billWord = billCount == 1 ? "bill" : "bills";
                         var expenseWord = expenseCount == 1 ? "expense" : "expenses";
-                        return Results.Conflict(new LeaveSpaceConflict(
-                            billCount,
-                            expenseCount,
-                            $"You're the last member. Leaving will permanently delete {space.Name}, including {billCount} {billWord} and {expenseCount} {expenseWord}."));
+                        return (
+                            Result: Results.Conflict(new LeaveSpaceConflict(
+                                billCount,
+                                expenseCount,
+                                $"You're the last member. Leaving will permanently delete {space.Name}, including {billCount} {billWord} and {expenseCount} {expenseWord}.")),
+                            DeletedSpace: false,
+                            LeftSpace: false,
+                            BillCount: billCount,
+                            ExpenseCount: expenseCount);
                     }
 
                     await db.Spaces
@@ -234,25 +243,99 @@ public static class SpaceEndpoints
 
                     await transaction.CommitAsync(ct);
 
-                    loggers.CreateLogger(LogCategory).LogInformation(
-                        "Space deleted {SpaceId} ({BillCount} bills, {ExpenseCount} expenses)",
-                        id,
-                        billCount,
-                        expenseCount);
-
-                    return Results.NoContent();
+                    return (Result: Results.NoContent(), DeletedSpace: true, LeftSpace: false, BillCount: billCount, ExpenseCount: expenseCount);
                 }
 
+                // Non-last member must be at $0.00 before leaving so historical
+                // balances stay closed and remaining members are never deadlocked.
+                var netBalances = await SpaceBalances.ComputeNetAsync(db, id, ct);
+                if (netBalances.GetValueOrDefault(userId, 0.00m) != 0.00m)
+                {
+                    return (
+                        Result: Results.Problem(SpaceMessages.SettleBeforeLeaving, statusCode: 409),
+                        DeletedSpace: false,
+                        LeftSpace: false,
+                        BillCount: 0,
+                        ExpenseCount: 0);
+                }
+
+                var remainingMemberIds = memberIds
+                    .Where(m => !string.Equals(m, userId, StringComparison.Ordinal))
+                    .OrderBy(m => m, StringComparer.Ordinal)
+                    .ToList();
+
+                // 1. Strip the leaver from every unpaid bill split; any unpaid bill
+                // left with 0 split participants is reassigned to all remaining members.
+                var unpaidBillIdsWithLeaver = await (
+                    from b in db.Bills.IgnoreQueryFilters().AsNoTracking()
+                    join s in db.BillSplits.AsNoTracking() on b.Id equals s.BillId
+                    where b.SpaceId == id && !b.Paid && s.UserId == userId
+                    select b.Id
+                ).ToListAsync(ct);
+
+                if (unpaidBillIdsWithLeaver.Count > 0)
+                {
+                    await db.BillSplits
+                        .Where(s => unpaidBillIdsWithLeaver.Contains(s.BillId) && s.UserId == userId)
+                        .ExecuteDeleteAsync(ct);
+
+                    var stillHasSplits = (await db.BillSplits
+                        .AsNoTracking()
+                        .Where(s => unpaidBillIdsWithLeaver.Contains(s.BillId))
+                        .Select(s => s.BillId)
+                        .Distinct()
+                        .ToListAsync(ct))
+                        .ToHashSet();
+
+                    foreach (var billId in unpaidBillIdsWithLeaver)
+                    {
+                        if (!stillHasSplits.Contains(billId))
+                        {
+                            SplitRules.AddBillSplits(db, billId, remainingMemberIds);
+                        }
+                    }
+
+                    if (db.ChangeTracker.HasChanges())
+                    {
+                        await db.SaveChangesAsync(ct);
+                    }
+                }
+
+                // 2. Disable autopay on any active repeating series paid by the leaver.
+                await db.BillSeries
+                    .IgnoreQueryFilters()
+                    .Where(s => s.SpaceId == id && !s.Stopped && s.PaidByUserId == userId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(s => s.PaysItself, false)
+                        .SetProperty(s => s.PaidByUserId, (string?)null)
+                        .SetProperty(s => s.Version, s => s.Version + 1)
+                        .SetProperty(s => s.UpdateTime, now),
+                        ct);
+
+                // 3. Remove the caller's membership.
                 await db.SpaceMembers
                     .Where(m => m.SpaceId == id && m.UserId == userId)
                     .ExecuteDeleteAsync(ct);
 
                 await transaction.CommitAsync(ct);
 
-                loggers.CreateLogger(LogCategory).LogInformation("Space left {SpaceId}", id);
-
-                return Results.NoContent();
+                return (Result: Results.NoContent(), DeletedSpace: false, LeftSpace: true, BillCount: 0, ExpenseCount: 0);
             }, cancellationToken);
+
+            if (outcome.DeletedSpace)
+            {
+                loggers.CreateLogger(LogCategory).LogInformation(
+                    "Space deleted {SpaceId} ({BillCount} bills, {ExpenseCount} expenses)",
+                    id,
+                    outcome.BillCount,
+                    outcome.ExpenseCount);
+            }
+            else if (outcome.LeftSpace)
+            {
+                loggers.CreateLogger(LogCategory).LogInformation("Space left {SpaceId}", id);
+            }
+
+            return outcome.Result;
         });
     }
 
