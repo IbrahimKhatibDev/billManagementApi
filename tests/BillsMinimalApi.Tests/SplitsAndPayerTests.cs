@@ -744,6 +744,12 @@ public sealed class SplitsAndPayerTests(PostgresApiFixture fixture) : ApiTestBas
         Assert.Equal(HttpStatusCode.Created, soloExpResp.StatusCode);
         var soloExp = (await soloExpResp.Content.ReadFromJsonAsync<ExpenseDto>())!;
 
+        // Settle A -> B $30.00 ($60/2 vs $120/2) so User B is at $0.00 before leaving.
+        var settleResp = await homeA.PostAsJsonAsync(
+            "/restapi/settlements",
+            new CreateSettlementRequest(Fixture.OwnerId, Fixture.OtherOwnerId, 30.00m, D(2026, 12, 6), null));
+        Assert.Equal(HttpStatusCode.Created, settleResp.StatusCode);
+
         // User B leaves the space.
         var leaveResp = await Fixture.OtherClient.PostAsync($"{SpacesRoute}/{home.Id}/leave", content: null);
         Assert.Equal(HttpStatusCode.NoContent, leaveResp.StatusCode);

@@ -217,7 +217,13 @@ public sealed class SpaceEndpointsTests : ApiTestBase
         var bill = await Fixture.CreateBillAsync("Hydro", 120m, paid: false, client: ownerSpaceClient);
         var expense = await Fixture.CreateExpenseAsync("Groceries", 55m, client: ownerSpaceClient);
 
-        // Leaving with empty body succeeds when other members remain.
+        // Settle the shared expense share ($27.50) so the caller is at $0.00 before leaving.
+        var settleResponse = await ownerSpaceClient.PostAsJsonAsync(
+            "/restapi/settlements",
+            new CreateSettlementRequest(Fixture.OtherOwnerId, Fixture.OwnerId, 27.50m, null, null));
+        Assert.Equal(HttpStatusCode.Created, settleResponse.StatusCode);
+
+        // Leaving with empty body succeeds when other members remain and balance is $0.
         var leaveResponse = await Client.PostAsync($"{SpacesRoute}/{space.Id}/leave", content: null);
         Assert.Equal(HttpStatusCode.NoContent, leaveResponse.StatusCode);
 

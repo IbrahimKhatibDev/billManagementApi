@@ -237,6 +237,14 @@ public sealed class ImportSpacesTests(PostgresApiFixture fixture) : ApiTestBase(
         Assert.Equal(sharedBill.Id, payBillReading.Rows[0].BillId);
         Assert.Equal("Home", payBillReading.Rows[0].SpaceName);
 
+        // Settle User A's share of the shared expense to $0.00 before leaving Home.
+        var balances = (await homeA.GetFromJsonAsync<BalancesResponse>("/restapi/balances"))!;
+        var transfer = Assert.Single(balances.Suggestions);
+        var settleResponse = await homeA.PostAsJsonAsync(
+            "/restapi/settlements",
+            new CreateSettlementRequest(transfer.FromUserId, transfer.ToUserId, transfer.Amount, null, null));
+        Assert.Equal(HttpStatusCode.Created, settleResponse.StatusCode);
+
         // User A leaves Home (User B remains, so Home and its bills/expenses stay in the DB).
         var leaveResponse = await Client.PostAsJsonAsync($"{SpacesRoute}/{shared.Id}/leave", new LeaveSpaceRequest(false));
         Assert.Equal(HttpStatusCode.NoContent, leaveResponse.StatusCode);
