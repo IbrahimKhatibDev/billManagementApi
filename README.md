@@ -167,10 +167,18 @@ have — the same total within three days — says so, and lets you save anyway.
 
 <img src="docs/screenshots/receipt-scan-phone.png" width="300" alt="The add-expense form on a phone, filled in from a photographed receipt, with the photo above the fields">
 
-Saving keeps the photos with the expense. Its row shows a receipt icon, the
-edit form shows the photos and opens one full size when tapped, and deleting the
-expense deletes them. A receipt that cannot be read still opens the form, empty,
-with the photos attached, so it can be typed in and kept.
+Saving keeps the photos with the expense: uploaded images are normalized
+server-side (EXIF orientation fix, at most 1,600px on the longest edge as
+baseline JPEG quality 80, passing small upright JPEGs under 250 KB through) and
+written to object storage (`Local` disk storage by default, or Cloudflare R2 /
+S3-compatible storage when configured) while Postgres keeps only the photo's
+metadata (`StorageKey`, `SizeBytes`, `ContentType`). Its row shows a receipt
+icon, the edit form shows the photos (served with
+`X-Content-Type-Options: nosniff`) and opens one full size when tapped, and
+deleting a photo, expense, or space fires a Postgres `AFTER DELETE` trigger into
+a durable `PendingPhotoDeletions` outbox that removes the stored object in the
+background. A receipt that cannot be read still opens the form, empty, with
+the photos attached, so it can be typed in and kept.
 
 A bill you mark paid records an expense of its own, dated the day you paid it,
 and the page shows it as "from bill". It follows the bill's later edits, and it
@@ -322,6 +330,15 @@ Without the active provider's key everything else works, and **Scan receipt**
 opens an empty form with your photos and "Receipt reading isn't set up on this
 server."
 
+Saved receipt photos default to local disk storage (`PhotoStorage:Provider =
+"Local"`), persisted across container restarts in the `photo_data` Docker
+volume mounted at `/app/data/receipt-photos`. To store them in Cloudflare R2 (or
+another S3-compatible bucket) instead, set `PhotoStorage__Provider=R2`,
+`PhotoStorage__Endpoint`, `PhotoStorage__Bucket`, `R2_ACCESS_KEY_ID`, and
+`R2_SECRET_ACCESS_KEY` in your shell before running `docker compose up --build`
+(credentials come from environment variables only, never `appsettings.json` or
+`docker-compose.yml`).
+
 The bills endpoints answer **401** without a token, so
 <http://localhost:5131/restapi/BillDtos> is no longer something to open in a
 browser tab. In Swagger, `POST /auth/login`, copy the `token` out of the
@@ -341,15 +358,15 @@ missing, and seeds it 25 fake bills if it owns none — so the UI has data on fi
 load. It also seeds the demo account about 30 purchases over the last three
 months if it has none, and records an expense for each of its paid bills.
 
-To stop and **discard the database volume**:
+To stop and **discard the database and photo volumes**:
 
 ```bash
 docker compose down -v
 ```
 
 Use `down -v` rather than plain `down` whenever you change a migration — the old
-schema otherwise survives in the `pgdata` volume and the new migration fails
-against it.
+schema otherwise survives in the `pgdata` volume (alongside stored local photos
+in `photo_data`) and the new migration fails against it.
 
 ## Run locally
 
@@ -387,12 +404,15 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-1,313 tests in two projects, split by what they need to run:
+1,329 tests in two projects, split by what they need to run:
 
-**466 integration tests** covering the full API surface — CRUD, optimistic
+**472 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
-report aggregates, the expense routes, receipt photos and their four-photo cap, reading a receipt through a stand-in for the model, the per-user read limit, changing the date of an expense a bill
+report aggregates, the expense routes, receipt photos in object storage (upload
+normalization, four-photo cap, `X-Content-Type-Options: nosniff`, `404` on
+missing objects, `503` on storage failures, mid-batch cleanup, and the Postgres
+`AFTER DELETE` trigger → `PendingPhotoDeletions` outbox worker), reading a receipt through a stand-in for the model, the per-user read limit, changing the date of an expense a bill
 recorded, the rules that turn a paid bill into spending, the backfill that does the same for bills paid before the ledger
 existed, shared spaces, single-use 7-day invites and atomic joins, moving
 non-repeating bills and expenses between spaces, shared-space splits and editable
@@ -408,11 +428,11 @@ and one user getting **404** rather than 403 on another user's or non-member
 space's bill or expense for GET, PUT and DELETE alike. 403 would confirm the row
 or space exists, which is a thing user B should not be able to learn.
 
-**847 unit tests** over the arithmetic underneath it: the report date presets,
+**857 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
-ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, server-side `SkiaSharp` receipt image normalization, Gemini and Claude request/response handling, two-tier escalation heuristics and provider wiring, reading bank CSV files — encodings, separators, dates, money, columns and
+ranking, the demo purchases, what turns a model's reading of a receipt into something safe to put in a form, server-side `SkiaSharp` receipt image normalization, Gemini and Claude request/response handling, two-tier escalation heuristics and provider wiring, photo storage options, key validation, local/S3 stores, and deletion outbox backoff, reading bank CSV files — encodings, separators, dates, money, columns and
 the sample exports of five banks — the rules that sort their rows (including
 cross-space labels), space contracts and display-name normalization, invite
 token hashing, invite-path log redaction, integer-cent split division, net

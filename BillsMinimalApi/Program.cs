@@ -5,6 +5,7 @@ using BillsMinimalApi.Data;
 using BillsMinimalApi.Endpoints;
 using BillsMinimalApi.Logging;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Photos;
 using BillsMinimalApi.RateLimiting;
 using BillsMinimalApi.Receipts;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -71,6 +72,10 @@ builder.Services.TryAddSingleton(TimeProvider.System);
 
 // Whatever reads receipts. See ReceiptSetup.
 builder.Services.AddReceiptReading(builder.Configuration);
+
+// Where stored receipt photos live (local disk or R2/S3) and the outbox
+// worker that removes deleted objects. See PhotoStorageSetup.
+builder.Services.AddPhotoStorage(builder.Configuration, builder.Environment);
 
 // CORS for browser callers on another origin. The Blazor app in this repo is
 // not one of them — it is Blazor Server, so its HTTP calls originate inside the

@@ -265,6 +265,7 @@ app.MapGet("/receipt-photo/{id:long}", async (
     // browser asks again every time.
     http.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
     http.Response.Headers.CacheControl = response.Headers.CacheControl?.ToString() ?? "private, no-cache";
+    http.Response.Headers.XContentTypeOptions = "nosniff";
 
     await response.Content.CopyToAsync(http.Response.Body, ct);
 

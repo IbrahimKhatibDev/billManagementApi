@@ -42,6 +42,8 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
     public DbSet<ReceiptPhoto> ReceiptPhotos => Set<ReceiptPhoto>();
 
+    public DbSet<PendingPhotoDeletion> PendingPhotoDeletions => Set<PendingPhotoDeletion>();
+
     public DbSet<BankAccount> BankAccounts => Set<BankAccount>();
 
     public DbSet<BankRow> BankRows => Set<BankRow>();
@@ -369,8 +371,14 @@ public class AppDbContext : IdentityDbContext<AppUser>
             .IsRequired()
             .HasMaxLength(32);
 
-        // byte[] maps to bytea.
-        photo.Property(p => p.Bytes)
+        photo.Property(p => p.StorageKey)
+            .IsRequired()
+            .HasMaxLength(200);
+
+        photo.HasIndex(p => p.StorageKey)
+            .IsUnique();
+
+        photo.Property(p => p.SizeBytes)
             .IsRequired();
 
         photo.Property(p => p.CreateTime)
@@ -384,8 +392,8 @@ public class AppDbContext : IdentityDbContext<AppUser>
             .OnDelete(DeleteBehavior.Cascade);
 
         // No navigation here either, and that is the point of the separate
-        // entity: there is no Expense.Photos for an Include to drag image
-        // bytes through. Deleting an expense deletes its photos at the
+        // entity: there is no Expense.Photos for an Include to drag extra
+        // columns through. Deleting an expense deletes its photos at the
         // database, so it holds however the expense is deleted — including
         // through its bill.
         photo.HasOne<Expense>()
@@ -397,11 +405,36 @@ public class AppDbContext : IdentityDbContext<AppUser>
         photo.HasIndex(p => new { p.ExpenseId, p.Position })
             .IsUnique();
 
-        photo.ToTable(table => table.HasCheckConstraint(
-            "CK_ReceiptPhotos_Position", "\"Position\" BETWEEN 1 AND 4"));
+        photo.ToTable(table =>
+        {
+            table.HasCheckConstraint("CK_ReceiptPhotos_Position", "\"Position\" BETWEEN 1 AND 4");
+            table.HasCheckConstraint("CK_ReceiptPhotos_SizeBytes", "\"SizeBytes\" > 0");
+        });
 
         // The same fail-closed space rule as Bills — see the comment there.
         photo.HasQueryFilter(p => p.SpaceId == _currentSpace.Id);
+
+        var pendingDeletion = modelBuilder.Entity<PendingPhotoDeletion>();
+
+        pendingDeletion.Property(d => d.StorageKey)
+            .IsRequired()
+            .HasMaxLength(200);
+
+        pendingDeletion.Property(d => d.EnqueuedAt)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        pendingDeletion.Property(d => d.NextAttemptAt)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        pendingDeletion.Property(d => d.Attempts)
+            .IsRequired()
+            .HasDefaultValue(0);
+
+        // Outbox rows are global to the storage backend, never space-scoped.
+        pendingDeletion.HasIndex(d => new { d.NextAttemptAt, d.Id })
+            .HasDatabaseName("IX_PendingPhotoDeletions_NextAttemptAt");
 
         var account = modelBuilder.Entity<BankAccount>();
 

@@ -53,6 +53,17 @@ services:
       Receipts__Provider: ${Receipts__Provider:-Gemini}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Receipt photo storage defaults to Local (backed by the photo_data volume
+      # below). Set PhotoStorage__Provider=R2 with PhotoStorage__Endpoint,
+      # PhotoStorage__Bucket, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY to use
+      # Cloudflare R2 / S3-compatible storage instead.
+      PhotoStorage__Provider: ${PhotoStorage__Provider:-Local}
+      PhotoStorage__Endpoint: ${PhotoStorage__Endpoint:-}
+      PhotoStorage__Bucket: ${PhotoStorage__Bucket:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+    volumes:
+      - photo_data:/app/data/receipt-photos
     ports:
       - "5131:8080"
     depends_on:
@@ -96,3 +107,4 @@ services:
 
 volumes:
   pgdata:
+  photo_data:

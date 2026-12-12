@@ -78,11 +78,23 @@ BillsMinimalApi/
 │   ├── ExpenseItem.cs            one line of a purchase
 │   ├── ExpenseSplit.cs           shared-space participant on an expense
 │   ├── ISpaceRecord.cs           contract for space-scoped entities
-│   ├── ReceiptPhoto.cs           stored receipt image bytes
+│   ├── PendingPhotoDeletion.cs   outbox row for pending object-storage deletes
+│   ├── ReceiptPhoto.cs           receipt photo metadata (StorageKey, SizeBytes)
 │   ├── Settlement.cs             recorded settle-up transfer in a shared space
 │   ├── Space.cs                  Personal or named shared space
 │   ├── SpaceInvite.cs            hashed single-use 7-day invite token
 │   └── SpaceMember.cs            user membership in a space
+├── Photos/
+│   ├── IReceiptPhotoStore.cs     object storage abstraction for receipt photos
+│   ├── LocalFileReceiptPhotoStore.cs  atomic local disk photo store
+│   ├── PhotoDeletionBackoff.cs   exponential retry backoff (30s to 1h)
+│   ├── PhotoDeletionProcessor.cs leased FOR UPDATE SKIP LOCKED outbox drainer
+│   ├── PhotoDeletionSignal.cs    wakeup signal for the background deletion worker
+│   ├── PhotoDeletionWorker.cs    BackgroundService draining PendingPhotoDeletions
+│   ├── PhotoStorageKeys.cs       opaque immutable storage keys + path validation
+│   ├── PhotoStorageOptions.cs    PhotoStorage config (Local / R2 / S3)
+│   ├── PhotoStorageSetup.cs      DI registration, validation, and S3 client setup
+│   └── S3ReceiptPhotoStore.cs    Cloudflare R2 / S3-compatible photo store
 ├── Queries/
 │   ├── BillQueryable.cs          composable IQueryable filters, search, sort
 │   ├── BillSummaryBuilder.cs     the report aggregates, computed in Postgres
@@ -429,8 +441,8 @@ Bills live under one base route:
 | `POST` | `/restapi/settlements` | 201 + `SettlementDto` | 400, 404 |
 | `DELETE` | `/restapi/settlements/{id}` | 204 | 400, 404, **409** |
 | `POST` | `/restapi/receipts/read` | 200 + a reading | 400, 404, **429** |
-| `POST` | `/restapi/expenses/{id}/photos` | 201 + photo ids | 400, 404, **409** |
-| `GET` | `/restapi/receipt-photos/{id}` | 200 + the image | 400, 404 |
+| `POST` | `/restapi/expenses/{id}/photos` | 201 + photo ids | 400, 404, **409**, 503 |
+| `GET` | `/restapi/receipt-photos/{id}` | 200 + the image | 400, 404, 503 |
 | `DELETE` | `/restapi/receipt-photos/{id}` | 204 | 400, 404 |
 | `GET` | `/health/live` | 200 | — |
 | `GET` | `/health/ready` | 200 | 503, **429** |
@@ -938,7 +950,8 @@ spending and its category, and lowers the pending figure when it is pending.
 
 **Moving a standalone expense.** Passing `targetSpaceId` on `PUT /restapi/expenses/{id}`
 moves a standalone expense (`billId == null`) and atomically updates `SpaceId` on
-all of its `ReceiptPhotos` in one transaction without loading image bytes. A
+all of its `ReceiptPhotos` in one transaction without touching or copying stored
+objects (whose `StorageKey` is opaque and space-independent). A
 bill-recorded expense returns **409** (move the bill instead), an expense locked
 by a former member returns **409** (`SpaceMessages.LockedByFormerMember`), a
 target space the caller does not belong to returns **404**, and moving someone
@@ -965,9 +978,9 @@ way — **store** them on it.
 | Method | Route | What it does |
 |---|---|---|
 | `POST` | `/restapi/receipts/read` | Multipart, field `photos`, 1–4 images. Asks the model to read them as one receipt. Stores nothing. 200 with a reading |
-| `POST` | `/restapi/expenses/{id}/photos` | Multipart, field `photos`, 1–4 images. Stores them on the expense; 201 with all of the expense's photo ids |
-| `GET` | `/restapi/receipt-photos/{id}` | The image, with its content type and `Cache-Control: private, no-cache` |
-| `DELETE` | `/restapi/receipt-photos/{id}` | 204 |
+| `POST` | `/restapi/expenses/{id}/photos` | Multipart, field `photos`, 1–4 images. Normalizes (`<= 1600px` upright JPEG q=80) and stores them in object storage; 201 with all of the expense's photo ids (or 503 if storage is unavailable) |
+| `GET` | `/restapi/receipt-photos/{id}` | Streams the image with its content type, `Cache-Control: private, no-cache`, and `X-Content-Type-Options: nosniff` (404 if missing, 503 on storage error) |
+| `DELETE` | `/restapi/receipt-photos/{id}` | Deletes the row (firing the outbox trigger for async object cleanup); 204 |
 
 Both upload routes apply the same rules and answer 400 with a sentence saying
 which one failed: 1–4 files, each `image/jpeg`, `image/png` or `image/webp`, none
@@ -1034,11 +1047,44 @@ count, the duration and readable or not — never anything the receipt said.
 
 `docker-compose.yml` passes both `GEMINI_API_KEY` and `ANTHROPIC_API_KEY` through from your shell.
 
-**Storage.** `ReceiptPhotos` holds the bytes (`bytea`), the content type, a
-position from 1 to 4 that is unique within the expense, and its space
-(`SpaceId`), stamped and filtered exactly as an expense's is. It is its own
-entity rather than part of `Expense`, so reading expenses never loads an image,
-and it is deleted with its expense.
+**Photo storage configuration.**
+
+| Setting | Where | Default |
+|---|---|---|
+| `PhotoStorage:Provider` | `appsettings.json` / `PhotoStorage__Provider` | `Local` (`Local`, `R2`, or `S3`) |
+| `PhotoStorage:LocalPath` | `appsettings.json` | `data/receipt-photos` (backed by the `photo_data` volume at `/app/data/receipt-photos` in `docker-compose.yml`) |
+| `PhotoStorage:Endpoint` | `appsettings.json` / `PhotoStorage__Endpoint` | empty (required for `R2`/`S3`; HTTPS required outside Development) |
+| `PhotoStorage:Bucket` | `appsettings.json` / `PhotoStorage__Bucket` | empty (required for `R2`/`S3`) |
+| `PhotoStorage:Region` | `appsettings.json` | `auto` |
+| `PhotoStorage:ForcePathStyle` | `appsettings.json` | `true` |
+| `R2_ACCESS_KEY_ID` | the environment only — never `appsettings.json` | none (required when `Provider` is `R2` or `S3`) |
+| `R2_SECRET_ACCESS_KEY` | the environment only — never `appsettings.json` | none (required when `Provider` is `R2` or `S3`) |
+
+`docker-compose.yml` passes `PhotoStorage__Provider` (defaulting to `Local`),
+`PhotoStorage__Endpoint`, `PhotoStorage__Bucket`, `R2_ACCESS_KEY_ID`, and
+`R2_SECRET_ACCESS_KEY` through from your shell and mounts `photo_data` at
+`/app/data/receipt-photos`.
+
+**Storage.** `ReceiptPhotos` holds metadata only — an opaque immutable
+`StorageKey` (`receipt-photos/{uuid}`), `SizeBytes` (`> 0`), `ContentType`, a
+position from 1 to 4 unique within the expense, and its `SpaceId` — rather than
+`bytea` image bytes in Postgres. On upload, images are normalized server-side
+(`ReceiptImageNormalizer`: EXIF orientation fix, longest edge `<= 1600px` as
+baseline JPEG q=80, passing small upright JPEGs under 250 KB through) and
+written to `IReceiptPhotoStore` (`LocalFileReceiptPhotoStore` by default, or
+`S3ReceiptPhotoStore` for Cloudflare R2 / S3-compatible buckets) outside any
+database transaction; mid-batch or `SaveChangesAsync` failures clean up already
+uploaded objects (or enqueue them in `PendingPhotoDeletions` if immediate
+delete fails). Reads stream directly from storage with `Cache-Control: private,
+no-cache` and `X-Content-Type-Options: nosniff`, answering **404** if the object
+is missing and **503** if storage fails. Deleting a `ReceiptPhotos` row — via
+`DELETE /restapi/receipt-photos/{id}` or by cascade from deleting an expense or
+space — fires a Postgres `AFTER DELETE` trigger
+(`trg_receipt_photos_enqueue_deletion`) that inserts into
+`PendingPhotoDeletions`; `PhotoDeletionWorker` (woken immediately by
+`PhotoDeletionSignal` or every 30s) drains due rows through
+`PhotoDeletionProcessor` using `FOR UPDATE SKIP LOCKED` 5-minute leases and
+exponential backoff (`PhotoDeletionBackoff`: 30s up to 1h).
 
 #### Categories
 
@@ -1328,7 +1374,7 @@ amount or file name.
 
 #### Migrations
 
-Five migrations bring the ledger, receipts, shared spaces, and splits/balances to the schema:
+Six migrations bring the ledger, receipts, shared spaces, splits/balances, and object photo storage to the schema:
 
 - **`AddBillCategory`** adds `Category` and `IsCardPayment` to `Bills`. Every
   bill that already exists becomes `Other`, and none is a card payment.
@@ -1349,6 +1395,11 @@ Five migrations bring the ledger, receipts, shared spaces, and splits/balances t
   constraints) and backfills equal splits across all current space members for
   every existing bill and expense in shared spaces (Personal spaces keep no
   split rows).
+- **`MoveReceiptPhotosToObjectStorage`** clears legacy `bytea` rows from
+  `ReceiptPhotos`, drops `Bytes`, adds unique `StorageKey` and positive
+  `SizeBytes`, creates the `PendingPhotoDeletions` outbox table, and installs
+  the `trg_receipt_photos_enqueue_deletion` `AFTER DELETE` trigger on
+  `ReceiptPhotos`.
 
 The demo seeder runs after the migrations, when there are no bills to backfill,
 so it applies the same rule to the paid bills it creates.
@@ -1377,12 +1428,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-1,313 tests across two projects, split by what they need to run:
+1,329 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 847 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, receipt image normalization, Gemini/Claude request & reader logic, two-tier escalation & provider setup, and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 466 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 857 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, receipt image normalization, Gemini/Claude request & reader logic, two-tier escalation & provider setup, photo storage options/keys/stores/outbox backoff, and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 472 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1409,11 +1460,14 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-466 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+472 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their
-own, along with the bill-to-spending rules, the backfill (run against arranged
+own, along with receipt photos in object storage (normalization on upload,
+`X-Content-Type-Options: nosniff`, `404` on missing objects, `503` on storage
+failures, mid-batch cleanup, and the Postgres `AFTER DELETE` trigger →
+`PendingPhotoDeletions` outbox drain), the bill-to-spending rules, the backfill (run against arranged
 data), and shared spaces: `X-Space-Id` scoping and `404` for non-member spaces,
 display names on register and `PUT /auth/me`, creating/renaming/leaving spaces
 with the `$0.00` balance guard, departure cleanup (unpaid splits & autopay), and

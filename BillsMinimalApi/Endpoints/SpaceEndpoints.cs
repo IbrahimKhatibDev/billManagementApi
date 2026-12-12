@@ -2,6 +2,7 @@ using BillsMinimalApi.Auth;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
+using BillsMinimalApi.Photos;
 using BillsMinimalApi.Spaces;
 using Microsoft.EntityFrameworkCore;
 
@@ -171,6 +172,7 @@ public static class SpaceEndpoints
             AppDbContext db,
             ICurrentUser currentUser,
             TimeProvider time,
+            PhotoDeletionSignal deletionSignal,
             ILoggerFactory loggers,
             CancellationToken cancellationToken,
             LeaveSpaceRequest? request = null) =>
@@ -324,6 +326,7 @@ public static class SpaceEndpoints
 
             if (outcome.DeletedSpace)
             {
+                deletionSignal.Notify();
                 loggers.CreateLogger(LogCategory).LogInformation(
                     "Space deleted {SpaceId} ({BillCount} bills, {ExpenseCount} expenses)",
                     id,
