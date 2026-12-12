@@ -35,7 +35,7 @@
         </div>
     }
 
-    <QuickAddBill OnAdd="AddQuickBillAsync" Busy="@_isBulkWriting" />
+    <QuickAddBill @key="_spaceGeneration" OnAdd="AddQuickBillAsync" Busy="@_isBulkWriting" />
 
     <div class="controls">
 
@@ -132,6 +132,7 @@
                            BusyIds="@_busyIds"
                            SelectedIds="@_selectedIds"
                            ArmedId="@_armedPaidId"
+                           OffersCardPayment="@SpaceState.IsPersonal"
                            OnToggleSelected="@ToggleSelected"
                            OnTogglePaid="@TogglePaidAsync"
                            OnDisarmPaid="@DisarmPaid"
@@ -220,17 +221,20 @@
                             </InputSelect>
                         </div>
 
-                        @* Paying a card off is not new spending — its charges are
-                           already recorded one by one. *@
-                        <div class="form-check mb-2">
-                            <input class="form-check-input" type="checkbox" id="form-card"
-                                   @bind="_formBill.IsCardPayment"
-                                   @bind:after="ResetCategoryForCardPayment" />
-                            <label class="form-check-label" for="form-card">
-                                Credit card payment
-                                <span class="text-body-secondary small">— its charges count, this doesn't</span>
-                            </label>
-                        </div>
+                        @if (SpaceState.IsPersonal)
+                        {
+                            @* Paying a card off is not new spending — its charges are
+                               already recorded one by one. Personal space only. *@
+                            <div class="form-check mb-2">
+                                <input class="form-check-input" type="checkbox" id="form-card"
+                                       @bind="_formBill.IsCardPayment"
+                                       @bind:after="ResetCategoryForCardPayment" />
+                                <label class="form-check-label" for="form-card">
+                                    Credit card payment
+                                    <span class="text-body-secondary small">— its charges count, this doesn't</span>
+                                </label>
+                            </div>
+                        }
 
                         @* Kept: a bill can be entered after it was settled, and
                            the alternative is creating it and then toggling it. *@

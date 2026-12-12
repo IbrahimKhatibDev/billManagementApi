@@ -25,6 +25,9 @@ namespace BillsFrontEndBlazor.Pages
         [Inject]
         public ToastService Toasts { get; set; } = default!;
 
+        [Inject]
+        public SpaceState SpaceState { get; set; } = default!;
+
         /// <summary>Stands in until the first response lands, so the markup can
         /// read a summary without a null check per section.</summary>
         private static readonly BillSummary NoData = new();
@@ -74,16 +77,43 @@ namespace BillsFrontEndBlazor.Pages
         /// same way and for the same reason.
         /// </summary>
         private int _loadGeneration;
+        private bool _disposed;
 
         private BillSummary Summary => _summary ?? NoData;
 
         protected override async Task OnInitializedAsync()
         {
             BillEventService.OnBillsChanged += RefreshDashboard;
+            SpaceState.OnSpaceChanged += OnSpaceChangedAsync;
             await LoadStatsAsync();
         }
 
-        public void Dispose() => BillEventService.OnBillsChanged -= RefreshDashboard;
+        public void Dispose()
+        {
+            _disposed = true;
+            BillEventService.OnBillsChanged -= RefreshDashboard;
+            SpaceState.OnSpaceChanged -= OnSpaceChangedAsync;
+        }
+
+        private Task OnSpaceChangedAsync()
+        {
+            if (_disposed)
+            {
+                return Task.CompletedTask;
+            }
+
+            return InvokeAsync(async () =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _busyId = null;
+                _animationGeneration++;
+                await LoadStatsAsync();
+            });
+        }
 
         private void RefreshDashboard()
         {

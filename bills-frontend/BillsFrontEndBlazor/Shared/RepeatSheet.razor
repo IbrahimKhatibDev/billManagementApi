@@ -1,10 +1,13 @@
 @using BillsFrontEndBlazor.Models
 @using BillsMinimalApi.Contracts
+@inject SpaceState SpaceState
 
-@* The ↻ button's sheet: how a bill repeats and how it is paid. The page's own
-   modal markup, so it reads like the New bill form, and Bootstrap makes it
-   all but full width on a phone. It holds the choices until Save; the page
-   does the writes, as it does for every other control on this page. *@
+@* The ↻ button's sheet: bill options — how a bill repeats, how it is paid, and
+   (for non-repeating bills when the user has a shared space) which space it
+   lives in. The page's own modal markup, so it reads like the New bill form,
+   and Bootstrap makes it all but full width on a phone. It holds the choices
+   until Save; the page does the writes, as it does for every other control on
+   this page. *@
 <div class="modal fade show d-block" tabindex="-1" role="dialog"
      style="background-color: var(--scrim);">
     <div class="modal-dialog modal-dialog-centered">
@@ -50,7 +53,7 @@
                                       Value="@_schedule"
                                       OffersNone="@(Bill.Repeat is null)"
                                       Disabled="@Busy"
-                                      Changed="@(value => _schedule = value)" />
+                                      Changed="@OnScheduleChanged" />
                     </div>
 
                     @if (_schedule is not null)
@@ -76,6 +79,29 @@
                                 Charged to a card
                                 <span class="text-body-secondary small">— its spending stays pending until you pay the card</span>
                             </label>
+                        </div>
+                    }
+
+                    @if (ShowSpacePicker)
+                    {
+                        <div class="mt-3">
+                            <label class="form-label" for="repeat-space">Space</label>
+                            <select id="repeat-space" class="form-select"
+                                    disabled="@SpaceDisabled"
+                                    @bind="_selectedSpaceId">
+                                @foreach (var space in SpaceState.Spaces)
+                                {
+                                    <option value="@space.Id">@space.Name</option>
+                                }
+                            </select>
+                            @if (_schedule is not null)
+                            {
+                                <p class="form-text mb-0">Repeating bills can't move between spaces.</p>
+                            }
+                            else if (!CanMove)
+                            {
+                                <p class="form-text mb-0">Only @(Bill.PaidByName ?? "the payer") can move this.</p>
+                            }
                         </div>
                     }
 
@@ -134,13 +160,34 @@
     private RepeatSchedule? _schedule;
     private bool _paysItself;
     private bool _chargedToCard;
+    private long? _selectedSpaceId;
     private bool _confirmingStop;
+
+    private bool ShowSpacePicker =>
+        Bill.Repeat is null && !Bill.IsCardPayment && SpaceState.Spaces.Count > 1;
+
+    private bool CanMove =>
+        SpaceState.IsPersonal
+        || !Bill.Paid
+        || string.Equals(Bill.PaidByUserId, SpaceState.Me?.Id, StringComparison.Ordinal);
+
+    private bool SpaceDisabled => Busy || !CanMove || _schedule is not null;
 
     protected override void OnInitialized()
     {
         _schedule = Bill.Repeat?.Schedule();
         _paysItself = Bill.Repeat?.PaysItself ?? false;
         _chargedToCard = Bill.ChargedToCard;
+        _selectedSpaceId = SpaceState.ActiveSpaceId ?? SpaceState.Spaces.FirstOrDefault()?.Id;
+    }
+
+    private void OnScheduleChanged(RepeatSchedule? value)
+    {
+        _schedule = value;
+        if (value is not null)
+        {
+            _selectedSpaceId = SpaceState.ActiveSpaceId ?? SpaceState.Spaces.FirstOrDefault()?.Id;
+        }
     }
 
     /// <summary>The API refuses to start a series more than a year back; say so
@@ -158,6 +205,18 @@
         _ => null,
     };
 
-    private Task SaveAsync() =>
-        OnSave.InvokeAsync(new RepeatChoice(_schedule, _schedule is not null && _paysItself, _chargedToCard));
+    private Task SaveAsync()
+    {
+        long? targetSpaceId = ShowSpacePicker && CanMove && _schedule is null
+            && _selectedSpaceId is { } selected
+            && selected != SpaceState.ActiveSpaceId
+            ? selected
+            : null;
+
+        return OnSave.InvokeAsync(new RepeatChoice(
+            _schedule,
+            _schedule is not null && _paysItself,
+            _chargedToCard,
+            targetSpaceId));
+    }
 }

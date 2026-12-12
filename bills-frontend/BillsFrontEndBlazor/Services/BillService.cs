@@ -37,6 +37,8 @@ namespace BillsFrontEndBlazor.Services
                 "That bill no longer exists. Reload to see the current list.",
             { Status: HttpStatusCode.BadRequest } =>
                 $"Could not {action} the bill: the server rejected the details.",
+            { Status: HttpStatusCode.Forbidden } =>
+                "You don't have permission to make that change.",
 
             // The sign-in cookie is given the token's own expiry, so these two
             // die together and a 401 means the session ran out mid-page rather
@@ -686,28 +688,61 @@ namespace BillsFrontEndBlazor.Services
         }
 
         /// <summary>
-        /// The sentence in a refusal whose body is a JSON string — what
-        /// <c>Results.BadRequest("…")</c> sends. A validation problem or an empty
-        /// body has no sentence to show, and gives null.
-        /// Internal so ImportService reads the import routes' refusals the same way.
+        /// The sentence in a refusal whose body is a JSON string (what
+        /// <c>Results.BadRequest("…")</c> sends) or a <c>ProblemDetails</c>
+        /// object with a <c>detail</c> field (what <c>Results.Problem(…, 403)</c>
+        /// sends). A validation problem or an empty body has no sentence to show,
+        /// and gives null. Internal so ExpenseService and ImportService read
+        /// refusals the same way.
         /// </summary>
         internal static async Task<string?> ReadMessageAsync(HttpResponseMessage response, CancellationToken ct)
         {
-            var body = await response.Content.ReadAsStringAsync(ct);
+            var body = (await response.Content.ReadAsStringAsync(ct)).Trim();
 
-            if (!body.StartsWith('"'))
+            if (body.Length == 0)
             {
                 return null;
             }
 
-            try
+            if (body.StartsWith('"'))
             {
-                return JsonSerializer.Deserialize<string>(body);
+                try
+                {
+                    return JsonSerializer.Deserialize<string>(body);
+                }
+                catch (JsonException)
+                {
+                    return null;
+                }
             }
-            catch (JsonException)
+
+            if (body.StartsWith('{'))
             {
-                return null;
+                try
+                {
+                    using var doc = JsonDocument.Parse(body);
+
+                    if (doc.RootElement.TryGetProperty("detail", out var detail)
+                        && detail.ValueKind == JsonValueKind.String
+                        && !string.IsNullOrWhiteSpace(detail.GetString()))
+                    {
+                        return detail.GetString();
+                    }
+
+                    if (doc.RootElement.TryGetProperty("message", out var message)
+                        && message.ValueKind == JsonValueKind.String
+                        && !string.IsNullOrWhiteSpace(message.GetString()))
+                    {
+                        return message.GetString();
+                    }
+                }
+                catch (JsonException)
+                {
+                    return null;
+                }
             }
+
+            return null;
         }
     }
 }

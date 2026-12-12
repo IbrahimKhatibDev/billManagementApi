@@ -1,4 +1,5 @@
 @using BillsFrontEndBlazor.Models
+@inject SpaceState SpaceState
 
 @* Add or edit one expense — or, for one a bill recorded (FromBill), only its
    date: everything else follows the bill, so it is shown and not offered.
@@ -108,9 +109,9 @@
                                     var number = i + 1;
 
                                     <li @key="photoId">
-                                        <a href="receipt-photo/@photoId" target="_blank" rel="noopener"
+                                        <a href="@PhotoUrl(photoId)" target="_blank" rel="noopener"
                                            title="Open photo @number full size">
-                                            <img src="receipt-photo/@photoId" alt="Photo @number of the receipt" loading="lazy" />
+                                            <img src="@PhotoUrl(photoId)" alt="Photo @number of the receipt" loading="lazy" />
                                         </a>
                                         <button type="button" class="drop" aria-label="Delete photo @number"
                                                 disabled="@Saving" @onclick="@(() => _confirmingPhotoId = photoId)">
@@ -173,6 +174,25 @@
                                 }
                             </InputSelect>
                         </div>
+
+                        @if (ShowSpacePicker)
+                        {
+                            <div class="mb-3">
+                                <label class="form-label" for="expense-space">Space</label>
+                                <select id="expense-space" class="form-select"
+                                        disabled="@(Saving || !CanMove)"
+                                        @bind="_selectedSpaceId">
+                                    @foreach (var space in SpaceState.Spaces)
+                                    {
+                                        <option value="@space.Id">@space.Name</option>
+                                    }
+                                </select>
+                                @if (!CanMove)
+                                {
+                                    <p class="form-text mb-0">Only @(Model.PaidByName ?? "the payer") can move this.</p>
+                                }
+                            </div>
+                        }
 
                         <div class="form-check mb-3">
                             <InputCheckbox id="expense-refund" class="form-check-input" @bind-Value="Model.IsRefund" />
@@ -318,6 +338,32 @@
 
     private string? _itemsError;
 
+    private Expense? _lastModel;
+    private long? _selectedSpaceId;
+
+    private bool ShowSpacePicker => !IsNew && !FromBill && SpaceState.Spaces.Count > 1;
+
+    private bool CanMove =>
+        SpaceState.IsPersonal
+        || string.Equals(Model.PaidByUserId, SpaceState.Me?.Id, StringComparison.Ordinal);
+
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(_lastModel, Model))
+        {
+            _lastModel = Model;
+            _selectedSpaceId = SpaceState.ActiveSpaceId ?? SpaceState.Spaces.FirstOrDefault()?.Id;
+            _confirmingDelete = false;
+            _confirmingPhotoId = null;
+            _itemsError = null;
+        }
+    }
+
+    private string PhotoUrl(long photoId) =>
+        SpaceState.ActiveSpaceId is { } sid
+            ? $"receipt-photo/{photoId}?spaceId={sid}"
+            : $"receipt-photo/{photoId}";
+
     private void AddItem() => Model.Items.Add(new ExpenseItem());
 
     // A void method rather than an inline Items.Remove: Remove returns bool, and
@@ -351,6 +397,12 @@
         }
 
         _itemsError = null;
+        Model.TargetSpaceId = ShowSpacePicker && CanMove
+            && _selectedSpaceId is { } targetId
+            && targetId != SpaceState.ActiveSpaceId
+            ? targetId
+            : null;
+
         return OnSave.InvokeAsync();
     }
 }

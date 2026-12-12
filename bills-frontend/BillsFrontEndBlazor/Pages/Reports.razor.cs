@@ -38,6 +38,9 @@ namespace BillsFrontEndBlazor.Pages
         [Inject]
         public ToastService Toasts { get; set; } = default!;
 
+        [Inject]
+        public SpaceState SpaceState { get; set; } = default!;
+
         private BillSummary? _summary;
         private bool _isLoading = true;
         private bool _loadFailed;
@@ -71,18 +74,40 @@ namespace BillsFrontEndBlazor.Pages
         /// Bills.razor.cs. Clicking through the range presets faster than the
         /// server answers is the case this exists for.</summary>
         private int _loadGeneration;
+        private bool _disposed;
 
         private BillSummary Summary => _summary ?? NoData;
 
         protected override async Task OnInitializedAsync()
         {
             BillEventService.OnBillsChanged += OnBillsChanged;
+            SpaceState.OnSpaceChanged += OnSpaceChangedAsync;
             await LoadBillsAsync();
         }
 
         public void Dispose()
         {
+            _disposed = true;
             BillEventService.OnBillsChanged -= OnBillsChanged;
+            SpaceState.OnSpaceChanged -= OnSpaceChangedAsync;
+        }
+
+        private Task OnSpaceChangedAsync()
+        {
+            if (_disposed)
+            {
+                return Task.CompletedTask;
+            }
+
+            return InvokeAsync(async () =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                await LoadBillsAsync();
+            });
         }
 
         private void OnBillsChanged()
@@ -174,7 +199,9 @@ namespace BillsFrontEndBlazor.Pages
 
         private string RangeCaption => _range.Caption(_today);
 
-        private string CsvHref => $"reports/bills.csv?range={_range.Slug()}";
+        private string CsvHref => SpaceState.ActiveSpaceId is { } sid
+            ? $"reports/bills.csv?range={_range.Slug()}&spaceId={sid}"
+            : $"reports/bills.csv?range={_range.Slug()}";
 
         /// <summary>
         /// "All time and nothing in it" is the only way to be sure there are no

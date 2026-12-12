@@ -23,6 +23,9 @@ namespace BillsFrontEndBlazor.Pages
         [Inject]
         public ToastService Toasts { get; set; } = default!;
 
+        [Inject]
+        public SpaceState SpaceState { get; set; } = default!;
+
         /// <summary>UTC, as the API reckons it — see Bills.razor.cs's _today.</summary>
         private DateTime _today = DateTime.UtcNow.Date;
 
@@ -40,6 +43,7 @@ namespace BillsFrontEndBlazor.Pages
 
         /// <summary>Which load is current — see Bills.razor.cs.</summary>
         private int _loadGeneration;
+        private bool _disposed;
 
         private CancellationTokenSource? _searchCts;
 
@@ -82,7 +86,14 @@ namespace BillsFrontEndBlazor.Pages
         /// <summary>The import sheet is open.</summary>
         private bool _isImporting;
 
-        private sealed record PendingUpload(long ExpenseId, string Merchant, IReadOnlyList<ScannedPhoto> Photos);
+        private sealed record PendingUpload(
+            long ExpenseId,
+            string Merchant,
+            IReadOnlyList<ScannedPhoto> Photos,
+            long? SpaceId);
+
+        private IEnumerable<PendingUpload> VisiblePendingUploads =>
+            _pendingUploads.Where(u => u.SpaceId == SpaceState.ActiveSpaceId);
 
         private sealed record ExpenseSection(DateTime Month, string Title, List<Expense> Expenses, decimal Total);
 
@@ -117,12 +128,45 @@ namespace BillsFrontEndBlazor.Pages
             : _pendingOnly || _category is not null ? $"Nothing in {MonthTitle} matches the filter."
             : $"Nothing recorded for {MonthTitle} yet. Add an expense to get started.";
 
-        protected override Task OnInitializedAsync() => LoadAsync();
+        protected override async Task OnInitializedAsync()
+        {
+            SpaceState.OnSpaceChanged += OnSpaceChangedAsync;
+            await LoadAsync();
+        }
 
         public void Dispose()
         {
+            _disposed = true;
+            SpaceState.OnSpaceChanged -= OnSpaceChangedAsync;
             _searchCts?.Cancel();
             _searchCts?.Dispose();
+        }
+
+        private Task OnSpaceChangedAsync()
+        {
+            if (_disposed)
+            {
+                return Task.CompletedTask;
+            }
+
+            return InvokeAsync(async () =>
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _searchCts?.Cancel();
+                _searchText = string.Empty;
+                _selectedIds.Clear();
+                _expandedIds.Clear();
+                _armedPaidId = null;
+                _isImporting = false;
+                _isConfirmingBulkDelete = false;
+                CloseForm();
+
+                await LoadAsync();
+            });
         }
 
         private ExpenseQuery BuildQuery() =>
@@ -515,7 +559,7 @@ namespace BillsFrontEndBlazor.Pages
                     return true;
                 }
 
-                _pendingUploads.Add(new PendingUpload(id, merchant, photos));
+                _pendingUploads.Add(new PendingUpload(id, merchant, photos, SpaceState.ActiveSpaceId));
             }
 
             Toasts.ShowError("Saved, but the photos couldn't be stored");
@@ -645,6 +689,20 @@ namespace BillsFrontEndBlazor.Pages
 
                 if (result.Success)
                 {
+                    var movedSpace = !_formIsNew && !fromBill
+                        && form.TargetSpaceId is { } targetId
+                        && targetId != SpaceState.ActiveSpaceId
+                        ? SpaceState.Spaces.FirstOrDefault(s => s.Id == targetId)
+                        : null;
+
+                    if (movedSpace is not null)
+                    {
+                        Toasts.ShowSuccess($"Moved to {movedSpace.Name}");
+                        CloseForm();
+                        await LoadAsync();
+                        return;
+                    }
+
                     // An expense saved into another month would vanish from the
                     // page: follow it there, and say so.
                     var movedTo = MonthToFollow(form);

@@ -66,6 +66,18 @@ namespace BillsFrontEndBlazor.Models
         /// API; it ignores whatever is sent back.</summary>
         public long[] PhotoIds { get; set; } = Array.Empty<long>();
 
+        /// <summary>The user who paid this expense. Filled by the API; ignored
+        /// on input.</summary>
+        public string? PaidByUserId { get; set; }
+
+        /// <summary>Display name of <see cref="PaidByUserId"/>. Filled by the
+        /// API; ignored on input.</summary>
+        public string? PaidByName { get; set; }
+
+        /// <summary>Optional destination space on <c>PUT /restapi/expenses/{id}</c>
+        /// to move a standalone expense between spaces.</summary>
+        public long? TargetSpaceId { get; set; }
+
         public int Version { get; set; }
 
         /// <summary>Recorded by paying a bill, so edited through the bill.</summary>
@@ -86,6 +98,8 @@ namespace BillsFrontEndBlazor.Models
             Category = Category,
             Paid = Paid,
             BillId = BillId,
+            PaidByUserId = PaidByUserId,
+            PaidByName = PaidByName,
             Version = Version,
             PhotoIds = PhotoIds.ToArray(),
             Items = Items.Select(i => new ExpenseItem { Name = i.Name, Amount = i.Amount }).ToList(),

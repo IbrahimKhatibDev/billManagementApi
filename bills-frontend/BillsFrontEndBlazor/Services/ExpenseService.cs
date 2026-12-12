@@ -32,6 +32,8 @@ namespace BillsFrontEndBlazor.Services
                 "That expense no longer exists. Reload to see the current list.",
             { Status: HttpStatusCode.BadRequest } =>
                 $"Could not {action} the expense: the server rejected the details.",
+            { Status: HttpStatusCode.Forbidden } =>
+                "You don't have permission to make that change.",
             { Status: HttpStatusCode.Unauthorized } =>
                 "Your session has expired. Reload the page to sign in again.",
             _ => $"Could not {action} the expense. Is the API running?",
