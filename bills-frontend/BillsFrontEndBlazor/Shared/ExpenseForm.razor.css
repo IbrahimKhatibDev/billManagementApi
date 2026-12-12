@@ -89,8 +89,10 @@
 }
 
 /* Thumb-sized fields: Bootstrap's .form-control and .form-select are 38px.
-   ::deep because InputText, InputDate and InputSelect render their own
-   elements. */
+   Both direct elements (Paid by, Space, Total) and child components
+   (InputText, InputDate, InputSelect via ::deep) get 44px minimum height. */
+.modal-body .form-control,
+.modal-body .form-select,
 .modal-body ::deep .form-control,
 .modal-body ::deep .form-select {
     min-height: 2.75rem;

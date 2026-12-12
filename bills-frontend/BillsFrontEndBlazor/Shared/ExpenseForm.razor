@@ -390,6 +390,7 @@
     private const string LockNote = "Locked because a member in this split left the space.";
 
     private Expense? _lastModel;
+    private string? _initialPaidByUserId;
     private long? _selectedSpaceId;
 
     private IReadOnlyList<SpaceMemberDto> ActiveMembers =>
@@ -401,9 +402,9 @@
 
     private bool CanMove =>
         SpaceState.IsPersonal
-        || (Model.PaidByUserId is not null
+        || (_initialPaidByUserId is not null
             && SpaceState.Me?.Id is { } meId
-            && string.Equals(Model.PaidByUserId, meId, StringComparison.Ordinal));
+            && string.Equals(_initialPaidByUserId, meId, StringComparison.Ordinal));
 
     private bool IsMovingSpace =>
         ShowSpacePicker && CanMove && !IsLocked
@@ -420,6 +421,7 @@
         if (!ReferenceEquals(_lastModel, Model))
         {
             _lastModel = Model;
+            _initialPaidByUserId = Model.PaidByUserId;
             _selectedSpaceId = SpaceState.ActiveSpaceId ?? SpaceState.Spaces.FirstOrDefault()?.Id;
             _confirmingDelete = false;
             _confirmingPhotoId = null;

@@ -9,16 +9,16 @@
     var summary = FormatSplitSummary(selectedSet.Count, Amount, includeShare: Amount != 0m);
 }
 
-<fieldset class="split-picker">
+<div class="split-picker">
     <div class="split-head">
-        <legend class="split-legend">@Label</legend>
+        <span id="@_labelId" class="split-legend">@Label</span>
         @if (!string.IsNullOrEmpty(summary))
         {
             <span class="split-summary" aria-live="polite">@summary</span>
         }
     </div>
 
-    <div class="split-chips" role="group" aria-label="@Label">
+    <div class="split-chips" role="group" aria-labelledby="@_labelId">
         @foreach (var member in Members)
         {
             var isSelected = selectedSet.Contains(member.UserId);
@@ -50,9 +50,10 @@
             </label>
         }
     </div>
-</fieldset>
+</div>
 
 @code {
+    private readonly string _labelId = $"split-label-{Guid.NewGuid():N}";
     [Parameter]
     public IReadOnlyList<SpaceMemberDto> Members { get; set; } = Array.Empty<SpaceMemberDto>();
 
