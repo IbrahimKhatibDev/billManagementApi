@@ -77,12 +77,21 @@ header {
     z-index: 1;
 }
 
+.pick.is-disabled {
+    cursor: default;
+}
+
 .pick input {
     accent-color: var(--accent);
     cursor: pointer;
     height: 1.2rem;
     margin: 0;
     width: 1.2rem;
+}
+
+.pick input:disabled {
+    cursor: default;
+    opacity: .4;
 }
 
 .merchant {
@@ -145,6 +154,13 @@ header {
     border-radius: 999px;
     font-size: .72rem;
     padding: 0 .5rem;
+}
+
+.lock-tag {
+    align-items: center;
+    color: var(--faint);
+    display: inline-flex;
+    gap: .2rem;
 }
 
 /* Not a control: it sits under the row's stretched button, so tapping it opens

@@ -168,9 +168,13 @@ namespace BillsFrontEndBlazor.Pages
         private Bill _formBill = new();
         private RepeatSchedule? _formRepeat;
         private bool _formPaysItself;
+        private string? _formPaidByUserId;
         private Bill? _repeatTarget;
         private Bill? _deleteTarget;
         private bool _isSaving;
+
+        private IReadOnlyList<SpaceMemberDto> ActiveMembers =>
+            SpaceState.Active?.Members ?? (IReadOnlyList<SpaceMemberDto>)Array.Empty<SpaceMemberDto>();
 
         // -- What the markup binds ---------------------------------------------
 
@@ -262,6 +266,11 @@ namespace BillsFrontEndBlazor.Pages
 
         private void ToggleSelected(Bill bill)
         {
+            if (bill.IsLockedByFormerMember)
+            {
+                return;
+            }
+
             // Remove returns false when it was not there, which is the cheapest
             // correct way to write "toggle".
             if (!_selectedIds.Remove(bill.Id))
@@ -699,7 +708,7 @@ namespace BillsFrontEndBlazor.Pages
                 // prototype did on every filter change: a selection that survives
                 // narrowing the list is the more useful of the two, and pruning is
                 // needed here anyway for deletes and the cap.
-                _selectedIds.IntersectWith(_book.Bills.Select(b => b.Id));
+                _selectedIds.IntersectWith(_book.Bills.Where(b => !b.IsLockedByFormerMember).Select(b => b.Id));
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             {
@@ -745,6 +754,17 @@ namespace BillsFrontEndBlazor.Pages
 
         // -- Writes -------------------------------------------------------------
 
+        private void OnFormSplitChanged(List<string> ids) => _formBill.SplitUserIds = ids;
+
+        private void OnFormRepeatChanged(RepeatSchedule? value)
+        {
+            _formRepeat = value;
+            if (value is null)
+            {
+                _formPaysItself = false;
+            }
+        }
+
         private void OpenCreateModal()
         {
             // _today, not DateTime.Today: this is the date a reader is most
@@ -758,10 +778,30 @@ namespace BillsFrontEndBlazor.Pages
             _formBill = new Bill { DueDate = _today };
             _formRepeat = null;
             _formPaysItself = false;
+            _formPaidByUserId = null;
+
+            if (!SpaceState.IsPersonal)
+            {
+                var members = ActiveMembers;
+                _formPaidByUserId = SpaceState.Me?.Id ?? members.FirstOrDefault()?.UserId;
+                _formBill.SplitUserIds = members
+                    .Select(m => m.UserId)
+                    .OrderBy(id => id, StringComparer.Ordinal)
+                    .ToList();
+            }
+
             _isCreating = true;
         }
 
-        private void OpenDeleteModal(Bill bill) => _deleteTarget = bill;
+        private void OpenDeleteModal(Bill bill)
+        {
+            if (bill.IsLockedByFormerMember)
+            {
+                return;
+            }
+
+            _deleteTarget = bill;
+        }
 
         private void CloseForm()
         {
@@ -786,6 +826,11 @@ namespace BillsFrontEndBlazor.Pages
         /// </summary>
         private Task TogglePaidAsync(Bill bill)
         {
+            if (bill.IsLockedByFormerMember)
+            {
+                return Task.CompletedTask;
+            }
+
             if (_armedPaidId != bill.Id)
             {
                 _armedPaidId = bill.Id;
@@ -930,11 +975,27 @@ namespace BillsFrontEndBlazor.Pages
                 if (!SpaceState.IsPersonal)
                 {
                     _formBill.IsCardPayment = false;
+                    _formBill.PaidByUserId = _formBill.Paid ? _formPaidByUserId : null;
+                    if (_formBill.SplitUserIds is { Count: 0 })
+                    {
+                        _formBill.SplitUserIds = null;
+                    }
+                }
+                else
+                {
+                    _formBill.PaidByUserId = null;
+                    _formBill.SplitUserIds = null;
                 }
 
                 // A schedule starts a series with the bill, in the same write.
                 _formBill.Repeat = _formRepeat is { } schedule
-                    ? new BillRepeat { Unit = schedule.Unit, Every = schedule.Every, PaysItself = _formPaysItself }
+                    ? new BillRepeat
+                    {
+                        Unit = schedule.Unit,
+                        Every = schedule.Every,
+                        PaysItself = _formPaysItself,
+                        PaidByUserId = !SpaceState.IsPersonal && _formPaysItself ? _formPaidByUserId : null,
+                    }
                     : null;
 
                 var result = await BillService.CreateBillAsync(_formBill);
@@ -997,7 +1058,7 @@ namespace BillsFrontEndBlazor.Pages
                 {
                     Toasts.ShowError(result.ToMessage("delete"));
 
-                    if (result.IsNotFound)
+                    if (result.IsNotFound || result.IsConflict)
                     {
                         CloseDelete();
                         AfterWrite();
@@ -1047,16 +1108,43 @@ namespace BillsFrontEndBlazor.Pages
                     ? SpaceState.Spaces.FirstOrDefault(s => s.Id == targetId)
                     : null;
 
-                var needsPut = choice.ChargedToCard != bill.ChargedToCard || movingSpace is not null;
+                var splitChanged = !SpaceState.IsPersonal
+                    && !bill.IsLockedByFormerMember
+                    && movingSpace is null
+                    && choice.SplitUserIds is { Count: > 0 }
+                    && !SameUserSet(bill.SplitUserIds, choice.SplitUserIds);
+
+                var billPayerChanged = !SpaceState.IsPersonal
+                    && !bill.IsLockedByFormerMember
+                    && movingSpace is null
+                    && bill.Paid
+                    && !string.IsNullOrWhiteSpace(choice.BillPaidByUserId)
+                    && !string.Equals(bill.PaidByUserId, choice.BillPaidByUserId, StringComparison.Ordinal);
+
+                var needsPut = choice.ChargedToCard != bill.ChargedToCard
+                    || movingSpace is not null
+                    || splitChanged
+                    || billPayerChanged;
 
                 if (needsPut)
                 {
                     // The list's own bill is what gets sent, so a refused write
-                    // puts the flag back: the reload below cannot be relied on
+                    // puts the fields back: the reload below cannot be relied on
                     // to, because it fails too when the API is unreachable, and
-                    // the next inline edit of the row would save the flag.
+                    // the next inline edit of the row would save them.
                     var chargedToCard = bill.ChargedToCard;
+                    var previousSplits = bill.SplitUserIds;
+                    var previousPayer = bill.PaidByUserId;
+
                     bill.ChargedToCard = choice.ChargedToCard;
+                    if (splitChanged)
+                    {
+                        bill.SplitUserIds = choice.SplitUserIds!.ToList();
+                    }
+                    if (billPayerChanged)
+                    {
+                        bill.PaidByUserId = choice.BillPaidByUserId;
+                    }
                     bill.TargetSpaceId = movingSpace?.Id;
 
                     var updated = await BillService.UpdateBillAsync(bill);
@@ -1065,6 +1153,8 @@ namespace BillsFrontEndBlazor.Pages
                     if (!updated.Success)
                     {
                         bill.ChargedToCard = chargedToCard;
+                        bill.SplitUserIds = previousSplits;
+                        bill.PaidByUserId = previousPayer;
                         Toasts.ShowError(updated.ToMessage("update"));
                         return;
                     }
@@ -1076,13 +1166,19 @@ namespace BillsFrontEndBlazor.Pages
                     }
                 }
 
-                if (choice.Schedule is { } schedule && RepeatChanged(bill.Repeat, schedule, choice.PaysItself))
+                var repeatPaidBy = !SpaceState.IsPersonal && choice.PaysItself
+                    ? choice.PaidByUserId
+                    : null;
+
+                if (choice.Schedule is { } schedule
+                    && RepeatChanged(bill.Repeat, schedule, choice.PaysItself, repeatPaidBy))
                 {
                     var repeated = await BillService.SetRepeatAsync(bill.Id, new RepeatRequest
                     {
                         Unit = schedule.Unit,
                         Every = schedule.Every,
                         PaysItself = choice.PaysItself,
+                        PaidByUserId = repeatPaidBy,
                         Version = bill.Repeat?.Version,
                     });
 
@@ -1106,8 +1202,24 @@ namespace BillsFrontEndBlazor.Pages
             }
         }
 
-        private static bool RepeatChanged(BillRepeat? current, RepeatSchedule schedule, bool paysItself) =>
-            current is null || current.Schedule() != schedule || current.PaysItself != paysItself;
+        private static bool RepeatChanged(
+            BillRepeat? current,
+            RepeatSchedule schedule,
+            bool paysItself,
+            string? paidByUserId) =>
+            current is null
+            || current.Schedule() != schedule
+            || current.PaysItself != paysItself
+            || (paysItself
+                && !string.IsNullOrWhiteSpace(paidByUserId)
+                && !string.Equals(current.PaidByUserId, paidByUserId, StringComparison.Ordinal));
+
+        private static bool SameUserSet(IReadOnlyCollection<string>? left, IReadOnlyCollection<string>? right)
+        {
+            var a = left is null ? new HashSet<string>(StringComparer.Ordinal) : new HashSet<string>(left, StringComparer.Ordinal);
+            var b = right is null ? new HashSet<string>(StringComparer.Ordinal) : new HashSet<string>(right, StringComparer.Ordinal);
+            return a.SetEquals(b);
+        }
 
         private async Task StopRepeatAsync()
         {

@@ -27,9 +27,12 @@ namespace BillsFrontEndBlazor.Services
             // flags, and space move permissions each say what to change.
             { Status: HttpStatusCode.BadRequest or HttpStatusCode.Forbidden, Message: { } message } => message,
 
-            // A date clash is a 409 like a stale version, but reloading won't
-            // fix it, so it keeps its own sentence.
+            // A date clash or departed-member lock is a 409 like a stale
+            // version, but reloading won't fix either, so they keep their own
+            // sentences.
             { Status: HttpStatusCode.Conflict, Message: BillMessages.DateTaken } => BillMessages.DateTaken,
+            { Status: HttpStatusCode.Conflict, Message: SpaceMessages.LockedByFormerMember } =>
+                SpaceMessages.LockedByFormerMember,
 
             { Status: HttpStatusCode.Conflict } =>
                 "This bill was changed by someone else. Reload and try again.",
@@ -89,10 +92,6 @@ namespace BillsFrontEndBlazor.Services
 
         public string ToMessage() => Outcome.Describe(Reason);
 
-        // No Conflict arm, unlike BulkPaidResult: a delete carries no
-        // concurrency token, so the API has nothing to compare and never
-        // answers 409. A row someone else changed is deleted anyway; a row
-        // someone else deleted comes back 404.
         private string? Reason => Outcome.AllSucceeded
             ? null
             : FirstFailure switch
@@ -102,6 +101,8 @@ namespace BillsFrontEndBlazor.Services
                 // it does not read as data left behind.
                 HttpStatusCode.NotFound =>
                     "They were already gone — the list has been refreshed.",
+                HttpStatusCode.Conflict =>
+                    "Some bills are locked because a member left the space — the list has been refreshed.",
                 HttpStatusCode.Unauthorized =>
                     "Your session has expired. Reload the page to sign in again.",
                 _ => "Is the API running?",
@@ -419,22 +420,68 @@ namespace BillsFrontEndBlazor.Services
         }
 
         public Task<BillWriteResult> CreateBillAsync(Bill bill, CancellationToken ct = default)
-            => SendAsync(() => SendJsonAsync(HttpMethod.Post, Route, bill, ct), ct);
+            => SendAsync(() => SendJsonAsync(HttpMethod.Post, Route, ToDto(bill), ct), ct);
 
         public Task<BillWriteResult> UpdateBillAsync(Bill bill, CancellationToken ct = default)
-            => SendAsync(() => SendJsonAsync(HttpMethod.Put, $"{Route}/{bill.Id}", bill, ct), ct);
+            => SendAsync(() => SendJsonAsync(HttpMethod.Put, $"{Route}/{bill.Id}", ToDto(bill), ct), ct);
 
         public Task<BillWriteResult> DeleteBillAsync(long id, CancellationToken ct = default)
             => SendAsync(() => SendWithoutBodyAsync(HttpMethod.Delete, $"{Route}/{id}", ct), ct);
 
         /// <summary>Makes a bill repeat, or changes how its series repeats.</summary>
         public Task<BillWriteResult> SetRepeatAsync(long id, RepeatRequest request, CancellationToken ct = default)
-            => SendAsync(() => SendJsonAsync(HttpMethod.Put, $"{Route}/{id}/repeat", request, ct), ct);
+        {
+            var payload = new RepeatRequest
+            {
+                Unit = request.Unit,
+                Every = request.Every,
+                PaysItself = request.PaysItself,
+                PaidByUserId = !_spaces.IsPersonal && request.PaysItself ? request.PaidByUserId : null,
+                Version = request.Version,
+            };
+
+            return SendAsync(() => SendJsonAsync(HttpMethod.Put, $"{Route}/{id}/repeat", payload, ct), ct);
+        }
 
         /// <summary>Stops a bill's series; its unpaid bills due after today go
         /// with it.</summary>
         public Task<BillWriteResult> StopRepeatAsync(long id, CancellationToken ct = default)
             => SendAsync(() => SendWithoutBodyAsync(HttpMethod.Delete, $"{Route}/{id}/repeat", ct), ct);
+
+        private Bill ToDto(Bill bill)
+        {
+            var isMoving = bill.TargetSpaceId is { } targetId && targetId != _spaces.ActiveSpaceId;
+            var includeSharedFields = !_spaces.IsPersonal && !isMoving;
+
+            BillRepeat? repeat = bill.Repeat is { } r
+                ? new BillRepeat
+                {
+                    Unit = r.Unit,
+                    Every = r.Every,
+                    PaysItself = r.PaysItself,
+                    PaidByUserId = !_spaces.IsPersonal && r.PaysItself ? r.PaidByUserId : null,
+                    NextDueDate = r.NextDueDate,
+                    Version = r.Version,
+                }
+                : null;
+
+            return new Bill
+            {
+                Id = bill.Id,
+                PayeeName = bill.PayeeName,
+                DueDate = bill.DueDate,
+                PaymentDue = bill.PaymentDue,
+                Paid = bill.Paid,
+                Category = bill.Category,
+                IsCardPayment = bill.IsCardPayment,
+                ChargedToCard = bill.ChargedToCard,
+                Repeat = repeat,
+                PaidByUserId = includeSharedFields && bill.Paid ? bill.PaidByUserId : null,
+                SplitUserIds = includeSharedFields ? bill.SplitUserIds?.ToList() : null,
+                TargetSpaceId = bill.TargetSpaceId,
+                Version = bill.Version,
+            };
+        }
 
         /// <summary>
         /// Marks one bill paid given only its id.

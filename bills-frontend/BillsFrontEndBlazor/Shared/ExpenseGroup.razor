@@ -17,10 +17,22 @@
     </header>
 
     <ul class="rows">
+        @{
+            var memberLabels = IsPersonal
+                ? null
+                : SplitPicker.BuildMemberLabels(Members, currentUserId: null, markYou: false);
+        }
         @foreach (var expense in Expenses)
         {
             var expanded = ExpandedIds.Contains(expense.Id);
             var busy = BusyIds.Contains(expense.Id);
+            var locked = !IsPersonal && expense.IsLockedByFormerMember;
+            var splitText = !IsPersonal && expense.SplitUserIds is { Count: > 0 } splits
+                ? SplitPicker.FormatSplitSummary(splits.Count, expense.Total, includeShare: false)
+                : null;
+            var payerName = !IsPersonal
+                ? SplitPicker.ResolvePayerLabel(expense.PaidByUserId, expense.PaidByName, memberLabels)
+                : null;
 
             <li @key="expense.Id" class="@(SelectedIds.Contains(expense.Id) ? "selected" : null)">
 
@@ -33,10 +45,11 @@
                 }
                 else
                 {
-                    <label class="pick">
+                    <label class="pick @(locked ? "is-disabled" : null)" title="@(locked ? LockTooltip : null)">
                         <input type="checkbox"
                                aria-label="Select @expense.Merchant"
                                checked="@SelectedIds.Contains(expense.Id)"
+                               disabled="@locked"
                                @onchange="@(() => OnToggleSelected.InvokeAsync(expense))" />
                     </label>
                 }
@@ -55,6 +68,18 @@
                     <span aria-hidden="true">·</span>
                     <span>@expense.Category.DisplayName()</span>
 
+                    @if (!string.IsNullOrEmpty(splitText))
+                    {
+                        <span aria-hidden="true">·</span>
+                        <span>@splitText</span>
+                    }
+
+                    @if (!string.IsNullOrEmpty(payerName))
+                    {
+                        <span aria-hidden="true">·</span>
+                        <span>paid by @payerName</span>
+                    }
+
                     @if (expense.Total < 0)
                     {
                         <span class="tag">refund</span>
@@ -63,6 +88,14 @@
                     @if (expense.IsFromBill)
                     {
                         <span class="tag">from bill</span>
+                    }
+
+                    @if (locked)
+                    {
+                        <span class="tag lock-tag" title="@LockTooltip">
+                            <Icon Name="lock-simple" Size="12" />
+                            <span>locked</span>
+                        </span>
                     }
 
                     @* Says only that there is a receipt to look at. The photos
@@ -158,6 +191,17 @@
     /// <summary>The one pending pill asking "Paid?", page-wide.</summary>
     [Parameter]
     public long? ArmedId { get; set; }
+
+    /// <summary>True in Personal spaces: hides split and payer metadata.</summary>
+    [Parameter]
+    public bool IsPersonal { get; set; } = true;
+
+    /// <summary>Active members of the current shared space, used to disambiguate
+    /// duplicate payer display names.</summary>
+    [Parameter]
+    public IReadOnlyList<SpaceMemberDto>? Members { get; set; }
+
+    private const string LockTooltip = "Locked because a member in this split left the space.";
 
     [Parameter]
     public EventCallback<Expense> OnToggleSelected { get; set; }

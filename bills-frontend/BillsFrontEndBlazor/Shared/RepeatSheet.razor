@@ -10,7 +10,7 @@
    this page. *@
 <div class="modal fade show d-block" tabindex="-1" role="dialog"
      style="background-color: var(--scrim);">
-    <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
         <div class="modal-content">
 
             <div class="modal-header">
@@ -45,6 +45,50 @@
             else
             {
                 <div class="modal-body">
+                    @if (IsLocked)
+                    {
+                        <p class="lock-note" role="status">
+                            <Icon Name="lock-simple" Size="15" />
+                            <span>@LockNote</span>
+                        </p>
+                    }
+
+                    @if (!SpaceState.IsPersonal)
+                    {
+                        var memberLabels = SplitPicker.BuildMemberLabels(ActiveMembers, SpaceState.Me?.Id, markYou: true);
+
+                        <div class="mb-3">
+                            <SplitPicker Members="@ActiveMembers"
+                                         SelectedIds="@_splitUserIds"
+                                         SelectedIdsChanged="OnSplitChanged"
+                                         Amount="@Bill.PaymentDue"
+                                         CurrentUserId="@SpaceState.Me?.Id"
+                                         Disabled="@(Busy || IsLocked || IsMovingSpace)" />
+                        </div>
+
+                        @if (Bill.Paid)
+                        {
+                            var hasFormerPayer = !string.IsNullOrWhiteSpace(_billPaidByUserId)
+                                && !ActiveMembers.Any(m => string.Equals(m.UserId, _billPaidByUserId, StringComparison.Ordinal));
+
+                            <div class="mb-3">
+                                <label class="form-label" for="repeat-bill-paid-by">Paid by</label>
+                                <select id="repeat-bill-paid-by" class="form-select"
+                                        disabled="@(Busy || IsLocked || IsMovingSpace)"
+                                        @bind="_billPaidByUserId">
+                                    @if (hasFormerPayer)
+                                    {
+                                        <option value="@_billPaidByUserId" disabled>@FormerPayerLabel</option>
+                                    }
+                                    @foreach (var member in ActiveMembers)
+                                    {
+                                        <option value="@member.UserId">@memberLabels[member.UserId]</option>
+                                    }
+                                </select>
+                            </div>
+                        }
+                    }
+
                     <div class="mb-3">
                         <label class="form-label" for="repeat-schedule">Repeats</label>
                         <RepeatPicker Id="repeat-schedule"
@@ -66,6 +110,23 @@
                                 <span class="text-body-secondary small">— marked paid on its due date</span>
                             </label>
                         </div>
+
+                        @if (!SpaceState.IsPersonal && _paysItself)
+                        {
+                            var memberLabels = SplitPicker.BuildMemberLabels(ActiveMembers, SpaceState.Me?.Id, markYou: true);
+
+                            <div class="mb-3">
+                                <label class="form-label" for="repeat-autopay-paid-by">Autopay paid by</label>
+                                <select id="repeat-autopay-paid-by" class="form-select"
+                                        disabled="@Busy"
+                                        @bind="_autopayPaidByUserId">
+                                    @foreach (var member in ActiveMembers)
+                                    {
+                                        <option value="@member.UserId">@memberLabels[member.UserId]</option>
+                                    }
+                                </select>
+                            </div>
+                        }
                     }
 
                     @* Hidden on a card payment: paying a card off records no
@@ -97,6 +158,10 @@
                             @if (_schedule is not null)
                             {
                                 <p class="form-text mb-0">Repeating bills can't move between spaces.</p>
+                            }
+                            else if (IsLocked)
+                            {
+                                <p class="form-text mb-0">@LockNote</p>
                             }
                             else if (!CanMove)
                             {
@@ -157,11 +222,21 @@
     [Parameter]
     public EventCallback OnClose { get; set; }
 
+    private const string LockNote = "Locked because a member in this split left the space.";
+
     private RepeatSchedule? _schedule;
     private bool _paysItself;
     private bool _chargedToCard;
     private long? _selectedSpaceId;
+    private List<string> _splitUserIds = new();
+    private string? _billPaidByUserId;
+    private string? _autopayPaidByUserId;
     private bool _confirmingStop;
+
+    private IReadOnlyList<SpaceMemberDto> ActiveMembers =>
+        SpaceState.Active?.Members ?? (IReadOnlyList<SpaceMemberDto>)Array.Empty<SpaceMemberDto>();
+
+    private bool IsLocked => !SpaceState.IsPersonal && Bill.IsLockedByFormerMember;
 
     private bool ShowSpacePicker =>
         Bill.Repeat is null && !Bill.IsCardPayment && SpaceState.Spaces.Count > 1;
@@ -173,7 +248,17 @@
             && SpaceState.Me?.Id is { } meId
             && string.Equals(Bill.PaidByUserId, meId, StringComparison.Ordinal));
 
-    private bool SpaceDisabled => Busy || !CanMove || _schedule is not null;
+    private bool SpaceDisabled => Busy || !CanMove || IsLocked || _schedule is not null;
+
+    private bool IsMovingSpace =>
+        ShowSpacePicker && CanMove && !IsLocked && _schedule is null
+        && _selectedSpaceId is { } selected
+        && selected != SpaceState.ActiveSpaceId;
+
+    private string FormerPayerLabel =>
+        string.IsNullOrWhiteSpace(Bill.PaidByName)
+            ? "Former member"
+            : $"{Bill.PaidByName} (former member)";
 
     protected override void OnInitialized()
     {
@@ -181,7 +266,27 @@
         _paysItself = Bill.Repeat?.PaysItself ?? false;
         _chargedToCard = Bill.ChargedToCard;
         _selectedSpaceId = SpaceState.ActiveSpaceId ?? SpaceState.Spaces.FirstOrDefault()?.Id;
+
+        if (!SpaceState.IsPersonal)
+        {
+            _splitUserIds = Bill.SplitUserIds is { Count: > 0 } existing
+                ? existing.ToList()
+                : ActiveMembers.Select(m => m.UserId).OrderBy(id => id, StringComparer.Ordinal).ToList();
+
+            var defaultMe = SpaceState.Me?.Id ?? ActiveMembers.FirstOrDefault()?.UserId;
+            _billPaidByUserId = Bill.Paid
+                ? (!string.IsNullOrWhiteSpace(Bill.PaidByUserId) ? Bill.PaidByUserId : defaultMe)
+                : null;
+
+            var existingAutopayPayer = Bill.Repeat?.PaidByUserId;
+            _autopayPaidByUserId = !string.IsNullOrWhiteSpace(existingAutopayPayer)
+                && ActiveMembers.Any(m => string.Equals(m.UserId, existingAutopayPayer, StringComparison.Ordinal))
+                ? existingAutopayPayer
+                : defaultMe;
+        }
     }
+
+    private void OnSplitChanged(List<string> ids) => _splitUserIds = ids;
 
     private void OnScheduleChanged(RepeatSchedule? value)
     {
@@ -209,16 +314,25 @@
 
     private Task SaveAsync()
     {
-        long? targetSpaceId = ShowSpacePicker && CanMove && _schedule is null
+        long? targetSpaceId = ShowSpacePicker && CanMove && !IsLocked && _schedule is null
             && _selectedSpaceId is { } selected
             && selected != SpaceState.ActiveSpaceId
             ? selected
             : null;
 
+        var effectivePaysItself = _schedule is not null && _paysItself;
+
         return OnSave.InvokeAsync(new RepeatChoice(
             _schedule,
-            _schedule is not null && _paysItself,
+            effectivePaysItself,
             _chargedToCard,
-            targetSpaceId));
+            targetSpaceId,
+            PaidByUserId: !SpaceState.IsPersonal && effectivePaysItself ? _autopayPaidByUserId : null,
+            SplitUserIds: !SpaceState.IsPersonal && !IsLocked && targetSpaceId is null
+                ? _splitUserIds.ToList()
+                : null,
+            BillPaidByUserId: !SpaceState.IsPersonal && !IsLocked && targetSpaceId is null && Bill.Paid
+                ? _billPaidByUserId
+                : null));
     }
 }

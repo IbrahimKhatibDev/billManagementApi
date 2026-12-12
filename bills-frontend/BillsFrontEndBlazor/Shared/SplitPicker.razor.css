@@ -1,0 +1,96 @@
+/* Phone-first member split chips using Nocturne/Bootstrap design tokens.
+   44px minimum tap target per chip; wraps cleanly at 320px/390px without
+   horizontal overflow. */
+.split-picker {
+    border: 0;
+    margin: 0;
+    min-width: 0;
+    padding: 0;
+}
+
+.split-head {
+    align-items: baseline;
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem .75rem;
+    justify-content: space-between;
+    margin-bottom: .45rem;
+}
+
+.split-legend {
+    color: var(--text);
+    float: none;
+    font-size: 1rem;
+    font-weight: 400;
+    line-height: 1.5;
+    margin: 0;
+    padding: 0;
+    width: auto;
+}
+
+.split-summary {
+    color: var(--muted);
+    font-size: .82rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.split-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .45rem;
+}
+
+.split-chip {
+    align-items: center;
+    background: var(--sunken);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--muted);
+    cursor: pointer;
+    display: inline-flex;
+    gap: .45rem;
+    margin: 0;
+    max-width: 100%;
+    min-height: 2.75rem;
+    padding: .4rem .75rem;
+    user-select: none;
+}
+
+.split-chip:hover:not(.is-disabled) {
+    border-color: var(--accent);
+    color: var(--text);
+}
+
+/* Outline accent, never a flood fill — matches the rest of the app. */
+.split-chip.is-selected {
+    background: var(--surface);
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.split-chip.is-disabled {
+    cursor: default;
+    opacity: .6;
+}
+
+.split-chip.is-former {
+    border-style: dashed;
+}
+
+.split-chip:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.split-chip input {
+    accent-color: var(--accent);
+    flex: 0 0 auto;
+    height: 1.1rem;
+    margin: 0;
+    width: 1.1rem;
+}
+
+.chip-label {
+    font-size: .9rem;
+    overflow-wrap: anywhere;
+}

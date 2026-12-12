@@ -13,8 +13,22 @@
     </header>
 
     <ul class="rows">
+        @{
+            var memberLabels = IsPersonal
+                ? null
+                : SplitPicker.BuildMemberLabels(Members, currentUserId: null, markYou: false);
+        }
         @foreach (var bill in Bills)
         {
+            var busy = BusyIds.Contains(bill.Id);
+            var locked = !IsPersonal && bill.IsLockedByFormerMember;
+            var splitText = !IsPersonal && bill.SplitUserIds is { Count: > 0 } splits
+                ? SplitPicker.FormatSplitSummary(splits.Count, bill.PaymentDue, includeShare: true)
+                : null;
+            var payerName = !IsPersonal && bill.Paid
+                ? SplitPicker.ResolvePayerLabel(bill.PaidByUserId, bill.PaidByName, memberLabels)
+                : null;
+
             <li @key="bill.Id"
                 class="@(IsOverdue(bill, Today) ? "overdue" : null) @(SelectedIds.Contains(bill.Id) ? "selected" : null)">
 
@@ -26,7 +40,9 @@
                 <input type="checkbox"
                        class="pick"
                        aria-label="Select @bill.PayeeName"
+                       title="@(locked ? LockTooltip : null)"
                        checked="@SelectedIds.Contains(bill.Id)"
+                       disabled="@locked"
                        @onchange="@(() => OnToggleSelected.InvokeAsync(bill))" />
 
                 @* Wrapped, unlike the two below it, which had a span already.
@@ -39,9 +55,34 @@
                                 Display="@bill.PayeeName"
                                 Label="@($"payee for {bill.PayeeName}")"
                                 Payee="@bill.PayeeName"
-                                Disabled="@BusyIds.Contains(bill.Id)"
+                                Disabled="@busy"
                                 PayeeCommitted="@(value => OnFieldEdited.InvokeAsync(
                                     new BillEdit(bill, b => b.PayeeName = value)))" />
+
+                    @if (!IsPersonal && (!string.IsNullOrEmpty(splitText) || !string.IsNullOrEmpty(payerName) || locked))
+                    {
+                        <span class="split-meta">
+                            @if (!string.IsNullOrEmpty(splitText))
+                            {
+                                <span>@splitText</span>
+                            }
+                            @if (!string.IsNullOrEmpty(payerName))
+                            {
+                                @if (!string.IsNullOrEmpty(splitText))
+                                {
+                                    <span aria-hidden="true">·</span>
+                                }
+                                <span>paid by @payerName</span>
+                            }
+                            @if (locked)
+                            {
+                                <span class="lock-tag" title="@LockTooltip">
+                                    <Icon Name="lock-simple" Size="12" />
+                                    <span>locked</span>
+                                </span>
+                            }
+                        </span>
+                    }
                 </span>
 
                 @* One picker for both questions. "Credit card payment" is its
@@ -51,7 +92,7 @@
                 <span class="category">
                     <CategoryPicker Value="@bill.Category"
                                     Label="@($"category for {bill.PayeeName}")"
-                                    Disabled="@BusyIds.Contains(bill.Id)"
+                                    Disabled="@busy"
                                     OffersCardPayment="@OffersCardPayment"
                                     IsCardPayment="@bill.IsCardPayment"
                                     Changed="@(choice => OnFieldEdited.InvokeAsync(
@@ -74,7 +115,7 @@
                                 Display="@DueDateText(bill)"
                                 Label="@($"due date for {bill.PayeeName}")"
                                 Date="@bill.DueDate"
-                                Disabled="@BusyIds.Contains(bill.Id)"
+                                Disabled="@busy"
                                 DateCommitted="@(value => OnFieldEdited.InvokeAsync(
                                     new BillEdit(bill, b => b.DueDate = value)))" />
 
@@ -92,7 +133,7 @@
                                 Display="@bill.PaymentDue.ToString("C")"
                                 Label="@($"amount for {bill.PayeeName}")"
                                 Amount="@bill.PaymentDue"
-                                Disabled="@BusyIds.Contains(bill.Id)"
+                                Disabled="@(busy || locked)"
                                 AmountCommitted="@(value => OnFieldEdited.InvokeAsync(
                                     new BillEdit(bill, b => b.PaymentDue = value)))" />
                 </span>
@@ -116,13 +157,13 @@
                    page: arming any other pill disarms this one. *@
                 <button type="button"
                         class="status @StatusClass(bill, Today) @(ArmedId == bill.Id ? "is-armed" : null)"
-                        title="@PillTitle(bill)"
+                        title="@PillTitle(bill, locked)"
                         aria-pressed="@(bill.Paid ? "true" : "false")"
-                        disabled="@BusyIds.Contains(bill.Id)"
+                        disabled="@(busy || locked)"
                         @onclick="@(() => OnTogglePaid.InvokeAsync(bill))"
                         @onblur="@(() => OnDisarmPaid.InvokeAsync())"
                         @onkeydown="@DisarmOnEscapeAsync">
-                    @if (BusyIds.Contains(bill.Id))
+                    @if (busy)
                     {
                         <span class="spinner-border spinner-border-sm" role="status"></span>
                     }
@@ -144,13 +185,15 @@
                             class="icon-button @(bill.Repeat is not null ? "is-on" : null)"
                             title="@RepeatLabel(bill)"
                             aria-label="@RepeatLabel(bill)"
-                            disabled="@BusyIds.Contains(bill.Id)"
+                            disabled="@busy"
                             @onclick="@(() => OnRepeat.InvokeAsync(bill))">
                         <Icon Name="repeat" Size="16" />
                     </button>
 
-                    <button type="button" class="icon-button danger" title="Delete"
+                    <button type="button" class="icon-button danger"
+                            title="@(locked ? LockTooltip : "Delete")"
                             aria-label="Delete @bill.PayeeName"
+                            disabled="@(busy || locked)"
                             @onclick="@(() => OnDelete.InvokeAsync(bill))">
                         <Icon Name="trash" Size="16" />
                     </button>
@@ -201,6 +244,17 @@
     /// Personal space only.</summary>
     [Parameter]
     public bool OffersCardPayment { get; set; } = true;
+
+    /// <summary>True in Personal spaces: hides split and payer metadata.</summary>
+    [Parameter]
+    public bool IsPersonal { get; set; } = true;
+
+    /// <summary>Active members of the current shared space, used to disambiguate
+    /// duplicate payer display names.</summary>
+    [Parameter]
+    public IReadOnlyList<SpaceMemberDto>? Members { get; set; }
+
+    private const string LockTooltip = "Locked because a member in this split left the space.";
 
     [Parameter]
     public EventCallback<Bill> OnToggleSelected { get; set; }
@@ -259,13 +313,15 @@
 
     /// <summary>The tooltip carries the sentence the pill has no room for — the
     /// column is 5.5rem, which fits "Overdue" and not "Mark as paid".</summary>
-    private string PillTitle(Bill bill) => (ArmedId == bill.Id, bill.Paid) switch
-    {
-        (true, true) => "Click again to mark as unpaid",
-        (true, false) => "Click again to mark as paid",
-        (false, true) => "Mark as unpaid",
-        (false, false) => "Mark as paid",
-    };
+    private string PillTitle(Bill bill, bool locked) => locked
+        ? LockTooltip
+        : (ArmedId == bill.Id, bill.Paid) switch
+        {
+            (true, true) => "Click again to mark as unpaid",
+            (true, false) => "Click again to mark as paid",
+            (false, true) => "Mark as unpaid",
+            (false, false) => "Mark as paid",
+        };
 
     /// <summary>Escape withdraws the question. Every other key falls through —
     /// Enter and Space are the keyboard's click, and the two-step is the point.

@@ -224,6 +224,20 @@
     padding: .55rem .7rem;
 }
 
+/* Subtle banner when a departed member locks financial edits. */
+.lock-note {
+    align-items: center;
+    background: var(--sunken);
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    color: var(--muted);
+    display: flex;
+    font-size: .85rem;
+    gap: .45rem;
+    margin: 0 0 .85rem;
+    padding: .55rem .75rem;
+}
+
 /* An expense a bill recorded: what follows the bill is shown as plain text,
    so only the date looks like something to change. */
 .from-bill-note {

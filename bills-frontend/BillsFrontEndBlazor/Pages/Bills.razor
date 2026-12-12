@@ -133,6 +133,8 @@
                            SelectedIds="@_selectedIds"
                            ArmedId="@_armedPaidId"
                            OffersCardPayment="@SpaceState.IsPersonal"
+                           IsPersonal="@SpaceState.IsPersonal"
+                           Members="@ActiveMembers"
                            OnToggleSelected="@ToggleSelected"
                            OnTogglePaid="@TogglePaidAsync"
                            OnDisarmPaid="@DisarmPaid"
@@ -172,7 +174,7 @@
 {
     <div class="modal fade show d-block" tabindex="-1" role="dialog"
          style="background-color: var(--scrim);">
-        <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
             <div class="modal-content">
 
                 <div class="modal-header">
@@ -203,7 +205,7 @@
                             <label class="form-label" for="form-amount">Amount</label>
                             <div class="input-group">
                                 <span class="input-group-text">$</span>
-                                <input id="form-amount" type="number" step="0.01" class="form-control"
+                                <input id="form-amount" type="number" inputmode="decimal" step="0.01" class="form-control"
                                        @bind="_formBill.PaymentDue" />
                             </div>
                             <ValidationMessage For="@(() => _formBill.PaymentDue)" class="text-danger small" />
@@ -220,6 +222,18 @@
                                 }
                             </InputSelect>
                         </div>
+
+                        @if (!SpaceState.IsPersonal)
+                        {
+                            <div class="mb-3">
+                                <SplitPicker Members="@ActiveMembers"
+                                             SelectedIds="@(_formBill.SplitUserIds ?? new List<string>())"
+                                             SelectedIdsChanged="OnFormSplitChanged"
+                                             Amount="@_formBill.PaymentDue"
+                                             CurrentUserId="@SpaceState.Me?.Id"
+                                             Disabled="@_isSaving" />
+                            </div>
+                        }
 
                         @if (SpaceState.IsPersonal)
                         {
@@ -249,7 +263,7 @@
                                           Class="form-select"
                                           Label="Repeats"
                                           Value="@_formRepeat"
-                                          Changed="@(value => _formRepeat = value)" />
+                                          Changed="@OnFormRepeatChanged" />
                         </div>
 
                         @if (_formRepeat is not null)
@@ -261,6 +275,23 @@
                                     Pays itself
                                     <span class="text-body-secondary small">— marked paid on its due date</span>
                                 </label>
+                            </div>
+                        }
+
+                        @if (!SpaceState.IsPersonal && (_formBill.Paid || (_formRepeat is not null && _formPaysItself)))
+                        {
+                            var memberLabels = SplitPicker.BuildMemberLabels(ActiveMembers, SpaceState.Me?.Id, markYou: true);
+
+                            <div class="mt-3 mb-3">
+                                <label class="form-label" for="form-paid-by">Paid by</label>
+                                <select id="form-paid-by" class="form-select"
+                                        disabled="@_isSaving"
+                                        @bind="_formPaidByUserId">
+                                    @foreach (var member in ActiveMembers)
+                                    {
+                                        <option value="@member.UserId">@memberLabels[member.UserId]</option>
+                                    }
+                                </select>
                             </div>
                         }
 
