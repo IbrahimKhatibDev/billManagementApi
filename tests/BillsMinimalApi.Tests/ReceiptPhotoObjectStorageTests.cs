@@ -173,6 +173,13 @@ public sealed class ReceiptPhotoObjectStorageTests : ApiTestBase
                 || (entry.Exception?.ToString().Contains(secret, StringComparison.OrdinalIgnoreCase) ?? false));
     }
 
+    private static Task<int> DrainNowAsync(PhotoStorageTestHost host, PhotoDeletionProcessor processor)
+    {
+        // Guard against container-vs-host clock skew relative to Postgres NOW() in the outbox trigger.
+        host.Clock.SetUtcNow(DateTimeOffset.UtcNow.AddSeconds(5));
+        return processor.DrainOnceAsync(CancellationToken.None);
+    }
+
     [Fact]
     public async Task Real_oversized_and_exif_rotated_uploads_are_normalized_and_recorded_with_size_bytes()
     {
@@ -406,13 +413,13 @@ public sealed class ReceiptPhotoObjectStorageTests : ApiTestBase
         Assert.Equal(0, outboxA.Attempts);
         Assert.True(File.Exists(pathA));
 
-        Assert.Equal(1, await processor.DrainOnceAsync(CancellationToken.None));
+        Assert.Equal(1, await DrainNowAsync(host, processor));
         Assert.Empty(await ReadPendingDeletionsAsync());
         Assert.False(File.Exists(pathA));
 
         // (b) DELETE /restapi/expenses/{id}
         var expB = await CreateExpenseAsync(client, "Cascade Expense Delete");
-        var photosB = await UploadPhotosAsync(
+        await UploadPhotosAsync(
             client,
             expB.Id,
             (TestPhotos.Jpeg, TestPhotos.Bytes(2)),
@@ -430,7 +437,7 @@ public sealed class ReceiptPhotoObjectStorageTests : ApiTestBase
         Assert.Equal(keysB.OrderBy(k => k), outboxB.Select(o => o.StorageKey).OrderBy(k => k));
         Assert.All(keysB, k => Assert.True(File.Exists(BackingFilePath(host.TempDirectory, k))));
 
-        Assert.Equal(2, await processor.DrainOnceAsync(CancellationToken.None));
+        Assert.Equal(2, await DrainNowAsync(host, processor));
         Assert.Empty(await ReadPendingDeletionsAsync());
         Assert.All(keysB, k => Assert.False(File.Exists(BackingFilePath(host.TempDirectory, k))));
 
@@ -458,7 +465,7 @@ public sealed class ReceiptPhotoObjectStorageTests : ApiTestBase
         Assert.Equal(keysC.OrderBy(k => k), outboxC.Select(o => o.StorageKey).OrderBy(k => k));
         Assert.All(keysC, k => Assert.True(File.Exists(BackingFilePath(host.TempDirectory, k))));
 
-        Assert.Equal(2, await processor.DrainOnceAsync(CancellationToken.None));
+        Assert.Equal(2, await DrainNowAsync(host, processor));
         Assert.Empty(await ReadPendingDeletionsAsync());
         Assert.All(keysC, k => Assert.False(File.Exists(BackingFilePath(host.TempDirectory, k))));
     }

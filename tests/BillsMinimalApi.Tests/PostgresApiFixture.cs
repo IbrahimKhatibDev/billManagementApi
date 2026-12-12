@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Testcontainers.PostgreSql;
 
 namespace BillsMinimalApi.Tests;
@@ -154,6 +155,18 @@ public sealed class PostgresApiFixture : IAsyncLifetime
             {
                 builder.ConfigureTestServices(services =>
                 {
+                    // Background polling races deterministic outbox tests and
+                    // ResetAsync table truncation; PhotoDeletionProcessor.DrainOnceAsync
+                    // is exercised directly in ReceiptPhotoObjectStorageTests.
+                    var workers = services
+                        .Where(d => d.ServiceType == typeof(IHostedService)
+                            && d.ImplementationType == typeof(PhotoDeletionWorker))
+                        .ToList();
+                    foreach (var worker in workers)
+                    {
+                        services.Remove(worker);
+                    }
+
                     services.RemoveAll<TimeProvider>();
                     services.AddSingleton<TimeProvider>(Clock);
                     Logs.CaptureFrom(services);
