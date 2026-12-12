@@ -259,7 +259,7 @@
         {
             await SpaceState.SelectAsync(spaceId, JS);
             await OnSelected.InvokeAsync();
-            await CloseAsync();
+            await CloseCoreAsync();
         }
         finally
         {
@@ -322,7 +322,7 @@
             await SpaceState.SelectAsync(result.Value.Id, JS);
             Toasts.ShowSuccess($"Created {result.Value.Name}");
             await OnSelected.InvokeAsync();
-            await CloseAsync();
+            await CloseCoreAsync();
         }
         finally
         {
@@ -330,13 +330,10 @@
         }
     }
 
-    private async Task CloseAsync()
-    {
-        if (_busy)
-        {
-            return;
-        }
+    private Task CloseAsync() => _busy ? Task.CompletedTask : CloseCoreAsync();
 
+    private async Task CloseCoreAsync()
+    {
         ResetSheetState();
 
         if (SheetOnly)
