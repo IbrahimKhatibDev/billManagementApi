@@ -50,6 +50,7 @@ services:
       # default provider (GEMINI_API_KEY); set Receipts__Provider=Claude with
       # ANTHROPIC_API_KEY to switch to Claude. Never written here: a key in this
       # file is a key in source control.
+      Receipts__Provider: ${Receipts__Provider:-Gemini}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
