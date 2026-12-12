@@ -1,0 +1,231 @@
+.manage-dialog {
+    max-width: 30rem;
+}
+
+.manage-section {
+    padding: 1rem 0;
+    border-top: var(--border-width) solid var(--border);
+}
+
+.manage-section:first-of-type {
+    padding-top: 0;
+    border-top: 0;
+}
+
+.section-head {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    margin-bottom: .625rem;
+}
+
+.section-title {
+    margin: 0;
+    font-size: .875rem;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.member-count {
+    min-width: 1.5rem;
+    padding: .05rem .45rem;
+    border: var(--border-width) solid var(--border);
+    border-radius: 999px;
+    background: var(--sunken);
+    color: var(--muted);
+    font-size: .75rem;
+    font-weight: 500;
+    text-align: center;
+}
+
+.rename-row {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+}
+
+.rename-row .form-control,
+.rename-save {
+    min-height: 2.75rem;
+}
+
+@media (min-width: 420px) {
+    .rename-row {
+        flex-direction: row;
+        align-items: stretch;
+    }
+
+    .rename-save {
+        flex: 0 0 auto;
+        min-width: 5.5rem;
+    }
+}
+
+.member-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .375rem;
+}
+
+.member-row {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    min-height: 2.25rem;
+    padding: .375rem .625rem;
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    background: var(--sunken);
+    font-size: .9375rem;
+}
+
+.member-icon {
+    flex: 0 0 auto;
+    font-size: 1.15rem;
+    color: var(--muted);
+}
+
+.member-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.member-email {
+    color: var(--muted);
+    font-size: .8125rem;
+}
+
+.member-you {
+    flex: 0 0 auto;
+    color: var(--accent-text);
+    font-size: .8125rem;
+    font-weight: 500;
+}
+
+.create-invite-btn {
+    width: 100%;
+    min-height: 2.75rem;
+}
+
+@media (min-width: 480px) {
+    .create-invite-btn {
+        width: auto;
+    }
+}
+
+.created-invite {
+    margin-top: .75rem;
+    padding: .75rem;
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    background: var(--sunken);
+}
+
+.invite-copy-row {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+}
+
+.invite-url,
+.invite-copy-btn {
+    min-height: 2.75rem;
+}
+
+.invite-url {
+    font-size: .8125rem;
+}
+
+@media (min-width: 420px) {
+    .invite-copy-row {
+        flex-direction: row;
+    }
+
+    .invite-copy-btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
+}
+
+.invite-note {
+    margin-top: .5rem;
+    color: var(--muted);
+    font-size: .8125rem;
+}
+
+.invites-status {
+    margin-top: .75rem;
+    color: var(--muted);
+    font-size: .875rem;
+}
+
+.invite-list {
+    list-style: none;
+    margin: .75rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+}
+
+.invite-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    padding: .5rem .75rem;
+    border: var(--border-width) solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.invite-meta {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: .8125rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.invite-cancel-btn {
+    flex: 0 0 auto;
+    min-height: 2.25rem;
+}
+
+.manage-danger {
+    padding-bottom: 0;
+}
+
+.leave-btn {
+    width: 100%;
+    min-height: 2.75rem;
+}
+
+@media (min-width: 480px) {
+    .leave-btn {
+        width: auto;
+    }
+}
+
+.leave-confirm {
+    padding: .875rem;
+    border: var(--border-width) solid var(--late);
+    border-radius: var(--radius);
+    background: var(--sunken);
+    font-size: .9375rem;
+}
+
+.leave-confirm-buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: .5rem;
+}
+
+.leave-confirm-buttons .btn {
+    min-height: 2.75rem;
+    min-width: 5.5rem;
+}

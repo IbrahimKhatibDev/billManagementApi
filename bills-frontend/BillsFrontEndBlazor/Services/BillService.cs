@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
 using BillsFrontEndBlazor.Models;
 using BillsMinimalApi.Contracts;
@@ -21,9 +23,9 @@ namespace BillsFrontEndBlazor.Services
 
         public string ToMessage(string action) => this switch
         {
-            // The API's own words where it has them: the repeat rules and the
-            // card flags each say what to change.
-            { Status: HttpStatusCode.BadRequest, Message: { } message } => message,
+            // The API's own words where it has them: the repeat rules, card
+            // flags, and space move permissions each say what to change.
+            { Status: HttpStatusCode.BadRequest or HttpStatusCode.Forbidden, Message: { } message } => message,
 
             // A date clash is a 409 like a stale version, but reloading won't
             // fix it, so it keeps its own sentence.
@@ -124,6 +126,7 @@ namespace BillsFrontEndBlazor.Services
     {
         private readonly HttpClient _http;
         private readonly ApiTokenAccessor _tokens;
+        private readonly SpaceState _spaces;
         private bool _tokenAttached;
 
         // Relative on purpose — the base address is configured once in
@@ -131,10 +134,44 @@ namespace BillsFrontEndBlazor.Services
         // `dotnet run` and Docker Compose.
         private const string Route = "restapi/BillDtos";
 
-        public BillService(HttpClient http, ApiTokenAccessor tokens)
+        public BillService(HttpClient http, ApiTokenAccessor tokens, SpaceState spaces)
         {
             _http = http;
             _tokens = tokens;
+            _spaces = spaces;
+        }
+
+        private HttpRequestMessage CreateRequest(HttpMethod method, string uri, long? spaceId = null)
+        {
+            var request = new HttpRequestMessage(method, uri);
+            var effectiveSpaceId = spaceId ?? _spaces.ActiveSpaceId;
+
+            if (effectiveSpaceId is { } id)
+            {
+                request.Headers.Add(SpaceHeaders.HeaderName, id.ToString(CultureInfo.InvariantCulture));
+            }
+
+            return request;
+        }
+
+        private async Task<HttpResponseMessage> SendJsonAsync<T>(
+            HttpMethod method,
+            string uri,
+            T body,
+            CancellationToken ct)
+        {
+            using var request = CreateRequest(method, uri);
+            request.Content = JsonContent.Create(body);
+            return await _http.SendAsync(request, ct);
+        }
+
+        private async Task<HttpResponseMessage> SendWithoutBodyAsync(
+            HttpMethod method,
+            string uri,
+            CancellationToken ct)
+        {
+            using var request = CreateRequest(method, uri);
+            return await _http.SendAsync(request, ct);
         }
 
         /// <summary>
@@ -182,14 +219,23 @@ namespace BillsFrontEndBlazor.Services
         /// sent — the JSON carries Items, Page, PageSize and TotalCount.
         /// </para>
         /// </summary>
-        public async Task<PagedResult<Bill>> GetBillsAsync(
+        public Task<PagedResult<Bill>> GetBillsAsync(
             BillQuery query,
-            CancellationToken ct = default)
+            CancellationToken ct = default) =>
+            GetBillsAsync(query, spaceId: null, ct);
+
+        private async Task<PagedResult<Bill>> GetBillsAsync(
+            BillQuery query,
+            long? spaceId,
+            CancellationToken ct)
         {
             await AuthorizeAsync();
 
-            return await _http.GetFromJsonAsync<PagedResult<Bill>>(
-                       $"{Route}?{query.ToQueryString()}", ct)
+            using var request = CreateRequest(HttpMethod.Get, $"{Route}?{query.ToQueryString()}", spaceId);
+            using var response = await _http.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+
+            return await response.Content.ReadFromJsonAsync<PagedResult<Bill>>(ct)
                    ?? PagedResult<Bill>.Empty(query.Page, query.PageSize);
         }
 
@@ -229,7 +275,11 @@ namespace BillsFrontEndBlazor.Services
             await AuthorizeAsync();
 
             var url = $"{Route}/summary{SummaryQuery(from, to)}";
-            return await _http.GetFromJsonAsync<BillSummary>(url, ct)
+            using var request = CreateRequest(HttpMethod.Get, url);
+            using var response = await _http.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+
+            return await response.Content.ReadFromJsonAsync<BillSummary>(ct)
                    ?? new BillSummary();
         }
 
@@ -245,9 +295,22 @@ namespace BillsFrontEndBlazor.Services
         /// to serve.
         /// </para>
         /// </summary>
+        public Task<List<Bill>> GetAllInRangeAsync(
+            DateTime? from,
+            DateTime? to,
+            CancellationToken ct = default) =>
+            GetAllInRangeAsync(from, to, spaceId: null, ct);
+
+        /// <summary>
+        /// Overload for out-of-circuit callers (the <c>/reports/bills.csv</c>
+        /// proxy endpoint) that receive an explicit <paramref name="spaceId"/>
+        /// query parameter instead of reading a Blazor circuit's
+        /// <see cref="SpaceState"/>.
+        /// </summary>
         public async Task<List<Bill>> GetAllInRangeAsync(
             DateTime? from,
             DateTime? to,
+            long? spaceId,
             CancellationToken ct = default)
         {
             var all = new List<Bill>();
@@ -265,7 +328,7 @@ namespace BillsFrontEndBlazor.Services
                     From: from,
                     To: to);
 
-                var result = await GetBillsAsync(query, ct);
+                var result = await GetBillsAsync(query, spaceId, ct);
                 all.AddRange(result.Items);
 
                 if (!result.HasNext)
@@ -354,22 +417,22 @@ namespace BillsFrontEndBlazor.Services
         }
 
         public Task<BillWriteResult> CreateBillAsync(Bill bill, CancellationToken ct = default)
-            => SendAsync(() => _http.PostAsJsonAsync(Route, bill, ct), ct);
+            => SendAsync(() => SendJsonAsync(HttpMethod.Post, Route, bill, ct), ct);
 
         public Task<BillWriteResult> UpdateBillAsync(Bill bill, CancellationToken ct = default)
-            => SendAsync(() => _http.PutAsJsonAsync($"{Route}/{bill.Id}", bill, ct), ct);
+            => SendAsync(() => SendJsonAsync(HttpMethod.Put, $"{Route}/{bill.Id}", bill, ct), ct);
 
         public Task<BillWriteResult> DeleteBillAsync(long id, CancellationToken ct = default)
-            => SendAsync(() => _http.DeleteAsync($"{Route}/{id}", ct), ct);
+            => SendAsync(() => SendWithoutBodyAsync(HttpMethod.Delete, $"{Route}/{id}", ct), ct);
 
         /// <summary>Makes a bill repeat, or changes how its series repeats.</summary>
         public Task<BillWriteResult> SetRepeatAsync(long id, RepeatRequest request, CancellationToken ct = default)
-            => SendAsync(() => _http.PutAsJsonAsync($"{Route}/{id}/repeat", request, ct), ct);
+            => SendAsync(() => SendJsonAsync(HttpMethod.Put, $"{Route}/{id}/repeat", request, ct), ct);
 
         /// <summary>Stops a bill's series; its unpaid bills due after today go
         /// with it.</summary>
         public Task<BillWriteResult> StopRepeatAsync(long id, CancellationToken ct = default)
-            => SendAsync(() => _http.DeleteAsync($"{Route}/{id}/repeat", ct), ct);
+            => SendAsync(() => SendWithoutBodyAsync(HttpMethod.Delete, $"{Route}/{id}/repeat", ct), ct);
 
         /// <summary>
         /// Marks one bill paid given only its id.
@@ -394,7 +457,10 @@ namespace BillsFrontEndBlazor.Services
 
             try
             {
-                bill = await _http.GetFromJsonAsync<Bill>($"{Route}/{id}", ct);
+                using var request = CreateRequest(HttpMethod.Get, $"{Route}/{id}");
+                using var response = await _http.SendAsync(request, ct);
+                response.EnsureSuccessStatusCode();
+                bill = await response.Content.ReadFromJsonAsync<Bill>(ct);
             }
             catch (HttpRequestException ex)
             {
@@ -560,8 +626,9 @@ namespace BillsFrontEndBlazor.Services
 
             try
             {
-                using var response = await _http.PostAsJsonAsync(
-                    $"{Route}/parse", new ParseBillRequest { Text = text }, ct);
+                using var request = CreateRequest(HttpMethod.Post, $"{Route}/parse");
+                request.Content = JsonContent.Create(new ParseBillRequest { Text = text });
+                using var response = await _http.SendAsync(request, ct);
 
                 return response.IsSuccessStatusCode
                     ? await response.Content.ReadFromJsonAsync<ParsedBill>(ct)

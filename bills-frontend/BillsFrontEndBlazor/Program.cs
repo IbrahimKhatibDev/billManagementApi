@@ -32,6 +32,10 @@ builder.Services.AddScoped<ToastService>();
 // the intended semantics; Index and Bills share a circuit.
 builder.Services.AddScoped<BillEventService>();
 
+// Per-circuit active space and profile state, shared by the layout switcher,
+// every page, and the typed API clients that forward X-Space-Id.
+builder.Services.AddScoped<SpaceState>();
+
 // AddHttpClient<BillService> registers BillService itself, with a configured
 // HttpClient — a separate AddScoped<BillService>() would be redundant and, if it
 // came second, would silently win and hand out a client with no BaseAddress.
@@ -59,6 +63,13 @@ builder.Services.AddHttpClient<ExpenseService>(client =>
 // The import sheet's client. Same base address and the same reason for
 // AddHttpClient<T> rather than AddScoped — see the BillService registration.
 builder.Services.AddHttpClient<ImportService>(client =>
+{
+    client.BaseAddress = new Uri(apiBaseUrl);
+});
+
+// Spaces, invites, and profile display name. Same base address and scoped
+// bearer token pattern as the clients above.
+builder.Services.AddHttpClient<SpaceService>(client =>
 {
     client.BaseAddress = new Uri(apiBaseUrl);
 });
@@ -153,6 +164,7 @@ app.MapRazorPages();
 // the filtering and the ordering.
 app.MapGet("/reports/bills.csv", async (
     string? range,
+    long? spaceId,
     BillService bills,
     CancellationToken ct) =>
 {
@@ -170,7 +182,15 @@ app.MapGet("/reports/bills.csv", async (
 
     try
     {
-        rows = await bills.GetAllInRangeAsync(from, to, ct);
+        rows = await bills.GetAllInRangeAsync(from, to, spaceId, ct);
+    }
+    catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+    {
+        return Results.NotFound();
+    }
+    catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+    {
+        return Results.Unauthorized();
     }
     catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
     {
@@ -207,11 +227,12 @@ app.MapGet("/reports/bills.csv", async (
 // this.
 app.MapGet("/receipt-photo/{id:long}", async (
     long id,
+    long? spaceId,
     ExpenseService expenses,
     HttpContext http,
     CancellationToken ct) =>
 {
-    using var response = await expenses.OpenPhotoAsync(id, ct);
+    using var response = await expenses.OpenPhotoAsync(id, spaceId, ct);
 
     if (response is null)
     {

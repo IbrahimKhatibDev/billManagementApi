@@ -1,0 +1,619 @@
+@inject SpaceState SpaceState
+@inject SpaceService SpaceService
+@inject ToastService Toasts
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@implements IDisposable
+
+@if (CurrentSpace is { IsPersonal: false } space)
+{
+    var nameCounts = CountDisplayNames(space.Members);
+
+    <div class="modal fade show d-block" tabindex="-1" role="dialog" aria-modal="true"
+         aria-label="Manage @space.Name" style="background-color: var(--scrim);" @onclick="CloseAsync">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down manage-dialog"
+             @onclick:stopPropagation="true">
+            <div class="modal-content">
+
+                <div class="modal-header">
+                    <h5 class="modal-title">
+                        <Icon Name="users" Size="18" Class="me-2" />
+                        Manage space
+                    </h5>
+                    <button type="button" class="btn-close" aria-label="Close"
+                            disabled="@_busy" @onclick="CloseAsync"></button>
+                </div>
+
+                <div class="modal-body">
+                    @if (_error is not null)
+                    {
+                        <div class="alert alert-danger py-2 px-3 mb-3" role="alert">
+                            @_error
+                        </div>
+                    }
+
+                    @* Rename section *@
+                    <section class="manage-section">
+                        <form @onsubmit="RenameAsync">
+                            <label class="form-label" for="manage-space-name">Space name</label>
+                            <div class="rename-row">
+                                <input id="manage-space-name"
+                                       class="form-control"
+                                       type="text"
+                                       autocomplete="off"
+                                       maxlength="@SpaceLimits.MaxNameLength"
+                                       disabled="@_busy"
+                                       @bind="_name"
+                                       @bind:event="oninput" />
+                                <button type="submit"
+                                        class="btn btn-primary rename-save"
+                                        disabled="@(_busy || !CanRename(space))">
+                                    @if (_renaming)
+                                    {
+                                        <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                                    }
+                                    Save
+                                </button>
+                            </div>
+                        </form>
+                    </section>
+
+                    @* Members section *@
+                    <section class="manage-section">
+                        <div class="section-head">
+                            <h6 class="section-title">Members</h6>
+                            <span class="member-count">@space.Members.Count</span>
+                        </div>
+
+                        <ul class="member-list">
+                            @foreach (var member in space.Members)
+                            {
+                                var isYou = SpaceState.Me is not null
+                                    && string.Equals(member.UserId, SpaceState.Me.Id, StringComparison.Ordinal);
+                                var duplicate = nameCounts.TryGetValue(member.DisplayName, out var count) && count > 1;
+
+                                <li class="member-row">
+                                    <i class="ph ph-user-circle member-icon" aria-hidden="true"></i>
+                                    <span class="member-name">
+                                        @member.DisplayName
+                                        @if (duplicate && !string.IsNullOrWhiteSpace(member.Email))
+                                        {
+                                            <span class="member-email"> (@member.Email)</span>
+                                        }
+                                    </span>
+                                    @if (isYou)
+                                    {
+                                        <span class="member-you">(you)</span>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    </section>
+
+                    @* Invite links section *@
+                    <section class="manage-section">
+                        <div class="section-head">
+                            <h6 class="section-title">Invite link</h6>
+                        </div>
+
+                        <button type="button"
+                                class="btn btn-primary create-invite-btn"
+                                disabled="@_busy"
+                                @onclick="CreateInviteAsync">
+                            @if (_creatingInvite)
+                            {
+                                <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                            }
+                            else
+                            {
+                                <i class="ph ph-link me-1" aria-hidden="true"></i>
+                            }
+                            Create invite link
+                        </button>
+
+                        @if (_createdInvite is { } created)
+                        {
+                            var inviteUrl = BuildInviteUrl(created.Token);
+
+                            <div class="created-invite">
+                                <div class="invite-copy-row">
+                                    <input type="text"
+                                           class="form-control invite-url"
+                                           readonly
+                                           aria-label="Invite link"
+                                           value="@inviteUrl" />
+                                    <button type="button"
+                                            class="btn btn-outline-secondary invite-copy-btn"
+                                            disabled="@_busy"
+                                            @onclick="() => CopyInviteAsync(inviteUrl)">
+                                        <i class="ph ph-copy me-1" aria-hidden="true"></i>
+                                        Copy link
+                                    </button>
+                                </div>
+                                <p class="invite-note mb-0">Works once · expires in 7 days</p>
+                            </div>
+                        }
+
+                        @if (_loadingInvites)
+                        {
+                            <p class="invites-status mb-0" role="status">
+                                <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+                                Loading active invites…
+                            </p>
+                        }
+                        else if (_invites.Count > 0)
+                        {
+                            <ul class="invite-list">
+                                @foreach (var invite in _invites)
+                                {
+                                    var cancellingThis = _cancellingInviteId == invite.Id;
+
+                                    <li class="invite-row">
+                                        <span class="invite-meta">
+                                            Created by @invite.CreatedByName · expires @invite.ExpiresAt.ToString("MMM d")
+                                        </span>
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-secondary invite-cancel-btn"
+                                                disabled="@_busy"
+                                                @onclick="() => CancelInviteAsync(invite.Id)">
+                                            @if (cancellingThis)
+                                            {
+                                                <span class="spinner-border spinner-border-sm" role="status"></span>
+                                            }
+                                            else
+                                            {
+                                                @:Cancel
+                                            }
+                                        </button>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </section>
+
+                    @* Leave space section *@
+                    <section class="manage-section manage-danger">
+                        @if (_leaveState == LeavePrompt.None)
+                        {
+                            <button type="button"
+                                    class="btn btn-outline-danger leave-btn"
+                                    disabled="@_busy"
+                                    @onclick="StartLeaveAsync">
+                                @if (_leaving)
+                                {
+                                    <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                                }
+                                Leave space
+                            </button>
+                        }
+                        else if (_leaveState == LeavePrompt.Regular)
+                        {
+                            <div class="leave-confirm">
+                                <p class="mb-3">
+                                    Leave <strong>@space.Name</strong>? Your past entries stay in the space.
+                                </p>
+                                <div class="leave-confirm-buttons">
+                                    <button type="button" class="btn btn-secondary" disabled="@_busy"
+                                            @onclick="CancelLeave">
+                                        Keep
+                                    </button>
+                                    <button type="button" class="btn btn-danger" disabled="@_busy"
+                                            @onclick="ConfirmLeaveAsync">
+                                        @if (_leaving)
+                                        {
+                                            <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                                        }
+                                        Leave
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                        else if (_leaveState == LeavePrompt.LastMember && _deleteConflict is { } conflict)
+                        {
+                            var billWord = conflict.BillCount == 1 ? "bill" : "bills";
+                            var expenseWord = conflict.ExpenseCount == 1 ? "expense" : "expenses";
+
+                            <div class="leave-confirm">
+                                <p class="mb-3">
+                                    You're the last member. Leaving will permanently delete
+                                    <strong>@space.Name</strong> (@conflict.BillCount @billWord,
+                                    @conflict.ExpenseCount @expenseWord).
+                                </p>
+                                <div class="leave-confirm-buttons">
+                                    <button type="button" class="btn btn-secondary" disabled="@_busy"
+                                            @onclick="CancelLeave">
+                                        Keep
+                                    </button>
+                                    <button type="button" class="btn btn-danger" disabled="@_busy"
+                                            @onclick="ConfirmDeleteSpaceAsync">
+                                        @if (_leaving)
+                                        {
+                                            <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                                        }
+                                        Leave &amp; delete
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                    </section>
+                </div>
+
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private enum LeavePrompt
+    {
+        None,
+        Regular,
+        LastMember,
+    }
+
+    [Parameter]
+    public EventCallback OnClose { get; set; }
+
+    private string _name = string.Empty;
+    private string? _error;
+
+    private bool _renaming;
+    private bool _loadingInvites;
+    private bool _creatingInvite;
+    private long? _cancellingInviteId;
+    private bool _leaving;
+
+    private List<SpaceInviteDto> _invites = new();
+    private CreatedInviteDto? _createdInvite;
+    private LeavePrompt _leaveState = LeavePrompt.None;
+    private LeaveSpaceConflict? _deleteConflict;
+
+    private bool _busy => _renaming || _creatingInvite || _cancellingInviteId is not null || _leaving;
+
+    private SpaceDto? CurrentSpace => SpaceState.Active is { IsPersonal: false } space ? space : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        SpaceState.OnChanged += HandleStateChanged;
+        await InitializeForActiveSpaceAsync();
+    }
+
+    private void HandleStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task InitializeForActiveSpaceAsync()
+    {
+        if (CurrentSpace is not { } space)
+        {
+            return;
+        }
+
+        _name = space.Name;
+        _error = null;
+        _createdInvite = null;
+        _leaveState = LeavePrompt.None;
+        _deleteConflict = null;
+
+        await LoadInvitesAsync(space.Id);
+    }
+
+    private async Task LoadInvitesAsync(long spaceId)
+    {
+        _loadingInvites = true;
+        StateHasChanged();
+
+        try
+        {
+            var result = await SpaceService.GetInvitesAsync(spaceId);
+            if (result.Success && result.Value is not null)
+            {
+                _invites = result.Value;
+            }
+            else if (!result.Success)
+            {
+                _error = result.ToMessage("Could not load invite links.");
+            }
+        }
+        finally
+        {
+            _loadingInvites = false;
+            StateHasChanged();
+        }
+    }
+
+    private bool CanRename(SpaceDto space)
+    {
+        var trimmed = _name.Trim();
+        return trimmed.Length is >= 1 and <= SpaceLimits.MaxNameLength
+            && !string.Equals(trimmed, space.Name, StringComparison.Ordinal);
+    }
+
+    private async Task RenameAsync()
+    {
+        if (_busy || CurrentSpace is not { } space)
+        {
+            return;
+        }
+
+        var trimmed = _name.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > SpaceLimits.MaxNameLength)
+        {
+            _error = SpaceMessages.BadName;
+            return;
+        }
+
+        _renaming = true;
+        _error = null;
+
+        try
+        {
+            var result = await SpaceService.RenameSpaceAsync(space.Id, trimmed, space.Version);
+            if (result.Success && result.Value is not null)
+            {
+                await SpaceState.RefreshAsync(JS);
+                _name = result.Value.Name;
+                Toasts.ShowSuccess("Space renamed");
+                return;
+            }
+
+            if (result.IsConflict)
+            {
+                _error = result.Message ?? SpaceMessages.Changed;
+                await SpaceState.RefreshAsync(JS);
+                if (CurrentSpace is { } refreshed)
+                {
+                    _name = refreshed.Name;
+                }
+
+                return;
+            }
+
+            _error = result.ToMessage("Could not rename the space.");
+        }
+        finally
+        {
+            _renaming = false;
+        }
+    }
+
+    private async Task CreateInviteAsync()
+    {
+        if (_busy || CurrentSpace is not { } space)
+        {
+            return;
+        }
+
+        _creatingInvite = true;
+        _error = null;
+
+        try
+        {
+            var result = await SpaceService.CreateInviteAsync(space.Id);
+            if (!result.Success || result.Value is null)
+            {
+                _error = result.ToMessage("Could not create an invite link.");
+                return;
+            }
+
+            _createdInvite = result.Value;
+            await LoadInvitesAsync(space.Id);
+        }
+        finally
+        {
+            _creatingInvite = false;
+        }
+    }
+
+    private string BuildInviteUrl(string token) => $"{Nav.BaseUri}join/{token}";
+
+    private async Task CopyInviteAsync(string url)
+    {
+        var copied = false;
+
+        try
+        {
+            copied = await JS.InvokeAsync<bool>("billsSpaces.copy", url);
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or TaskCanceledException)
+        {
+            copied = false;
+        }
+
+        if (copied)
+        {
+            Toasts.ShowSuccess("Invite link copied");
+        }
+        else
+        {
+            Toasts.ShowInfo("Select and copy the link");
+        }
+    }
+
+    private async Task CancelInviteAsync(long inviteId)
+    {
+        if (_busy || CurrentSpace is not { } space)
+        {
+            return;
+        }
+
+        _cancellingInviteId = inviteId;
+        _error = null;
+
+        try
+        {
+            var result = await SpaceService.CancelInviteAsync(space.Id, inviteId);
+            if (!result.Success)
+            {
+                _error = result.ToMessage("Could not cancel the invite link.");
+                return;
+            }
+
+            _invites.RemoveAll(i => i.Id == inviteId);
+            if (_createdInvite?.Id == inviteId)
+            {
+                _createdInvite = null;
+            }
+
+            Toasts.ShowSuccess("Invite cancelled");
+        }
+        finally
+        {
+            _cancellingInviteId = null;
+        }
+    }
+
+    private async Task StartLeaveAsync()
+    {
+        if (_busy || CurrentSpace is not { } space)
+        {
+            return;
+        }
+
+        _error = null;
+
+        if (space.Members.Count > 1)
+        {
+            _leaveState = LeavePrompt.Regular;
+            return;
+        }
+
+        // Last member: ask the server without confirmDelete to obtain exact
+        // bill/expense counts (409 LeaveSpaceConflict) without deleting anything.
+        _leaving = true;
+        try
+        {
+            var spaceName = space.Name;
+            var result = await SpaceService.LeaveSpaceAsync(space.Id, confirmDelete: false);
+
+            if (result.RequiresDeleteConfirmation)
+            {
+                _deleteConflict = result.Conflict;
+                _leaveState = LeavePrompt.LastMember;
+                return;
+            }
+
+            if (result.Success)
+            {
+                await SpaceState.RefreshAsync(JS);
+                Toasts.ShowSuccess($"Left {spaceName}");
+                await OnClose.InvokeAsync();
+                return;
+            }
+
+            if (result.IsNotFound)
+            {
+                await SpaceState.RefreshAsync(JS);
+                await OnClose.InvokeAsync();
+                return;
+            }
+
+            _error = result.ToMessage();
+        }
+        finally
+        {
+            _leaving = false;
+        }
+    }
+
+    private void CancelLeave()
+    {
+        _leaveState = LeavePrompt.None;
+        _deleteConflict = null;
+    }
+
+    private async Task ConfirmLeaveAsync()
+    {
+        if (_busy || CurrentSpace is not { } space)
+        {
+            return;
+        }
+
+        _leaving = true;
+        _error = null;
+
+        try
+        {
+            var spaceName = space.Name;
+            var result = await SpaceService.LeaveSpaceAsync(space.Id, confirmDelete: false);
+
+            if (result.Success)
+            {
+                await SpaceState.RefreshAsync(JS);
+                Toasts.ShowSuccess($"Left {spaceName}");
+                await OnClose.InvokeAsync();
+                return;
+            }
+
+            // Another member left right before us: switch to last-member delete warning.
+            if (result.RequiresDeleteConfirmation)
+            {
+                _deleteConflict = result.Conflict;
+                _leaveState = LeavePrompt.LastMember;
+                return;
+            }
+
+            if (result.IsNotFound)
+            {
+                await SpaceState.RefreshAsync(JS);
+                await OnClose.InvokeAsync();
+                return;
+            }
+
+            _error = result.ToMessage();
+        }
+        finally
+        {
+            _leaving = false;
+        }
+    }
+
+    private async Task ConfirmDeleteSpaceAsync()
+    {
+        if (_busy || CurrentSpace is not { } space)
+        {
+            return;
+        }
+
+        _leaving = true;
+        _error = null;
+
+        try
+        {
+            var spaceName = space.Name;
+            var result = await SpaceService.LeaveSpaceAsync(space.Id, confirmDelete: true);
+
+            if (result.Success || result.IsNotFound)
+            {
+                await SpaceState.RefreshAsync(JS);
+                Toasts.ShowSuccess($"Deleted {spaceName}");
+                await OnClose.InvokeAsync();
+                return;
+            }
+
+            _error = result.ToMessage();
+        }
+        finally
+        {
+            _leaving = false;
+        }
+    }
+
+    private Task CloseAsync() => _busy ? Task.CompletedTask : OnClose.InvokeAsync();
+
+    private static Dictionary<string, int> CountDisplayNames(IReadOnlyList<SpaceMemberDto> members)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var member in members)
+        {
+            counts[member.DisplayName] = counts.TryGetValue(member.DisplayName, out var existing)
+                ? existing + 1
+                : 1;
+        }
+
+        return counts;
+    }
+
+    public void Dispose()
+    {
+        SpaceState.OnChanged -= HandleStateChanged;
+    }
+}

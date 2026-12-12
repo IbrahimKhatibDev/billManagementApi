@@ -135,6 +135,7 @@ main {
         display: inline-flex;
         align-items: center;
         justify-content: center;
+        flex: 0 0 auto;
         width: 2.5rem;
         height: 2.5rem;
         padding: 0;
@@ -152,7 +153,20 @@ main {
         color: var(--text);
     }
 
-    .mobile-bar-brand {
-        font-weight: 600;
+    .mobile-bar-space {
+        display: flex;
+        align-items: center;
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
     }
+}
+
+.display-name-dialog {
+    max-width: 24rem;
+}
+
+.display-name-error {
+    color: var(--late);
+    font-size: .8125rem;
 }

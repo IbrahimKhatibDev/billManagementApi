@@ -27,18 +27,21 @@ namespace BillsFrontEndBlazor.Services
             string email,
             string password,
             CancellationToken ct = default)
-            => PostAsync("auth/login", email, password, "Could not sign in.", ct);
+            => PostAsync("auth/login", new { email, password }, "Could not sign in.", ct);
 
         public Task<AuthResult> RegisterAsync(
             string email,
             string password,
+            string? displayName = null,
             CancellationToken ct = default)
-            => PostAsync("auth/register", email, password, "Could not create the account.", ct);
+        {
+            var trimmed = string.IsNullOrWhiteSpace(displayName) ? null : displayName.Trim();
+            return PostAsync("auth/register", new { email, password, displayName = trimmed }, "Could not create the account.", ct);
+        }
 
         private async Task<AuthResult> PostAsync(
             string route,
-            string email,
-            string password,
+            object payload,
             string fallback,
             CancellationToken ct)
         {
@@ -46,10 +49,7 @@ namespace BillsFrontEndBlazor.Services
 
             try
             {
-                // An anonymous object rather than a shared request type: the two
-                // endpoints take the same two fields, and a DTO whose only job is
-                // to be serialised once is a type to keep in sync for nothing.
-                response = await _http.PostAsJsonAsync(route, new { email, password }, ct);
+                response = await _http.PostAsJsonAsync(route, payload, ct);
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             {
@@ -89,11 +89,28 @@ namespace BillsFrontEndBlazor.Services
             string fallback,
             CancellationToken ct)
         {
+            var body = (await response.Content.ReadAsStringAsync(ct)).Trim();
+
+            if (body.StartsWith('"'))
+            {
+                try
+                {
+                    var text = JsonSerializer.Deserialize<string>(body);
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        return new[] { text };
+                    }
+                }
+                catch (JsonException)
+                {
+                }
+            }
+
             Problem? problem = null;
 
             try
             {
-                problem = await response.Content.ReadFromJsonAsync<Problem>(ct);
+                problem = JsonSerializer.Deserialize<Problem>(body, JsonSerializerOptions.Web);
             }
             catch (Exception ex) when (ex is JsonException or NotSupportedException)
             {

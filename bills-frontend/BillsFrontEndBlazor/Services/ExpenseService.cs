@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text.Json;
 using BillsFrontEndBlazor.Models;
 using BillsMinimalApi.Contracts;
@@ -12,21 +13,26 @@ namespace BillsFrontEndBlazor.Services
     /// <param name="CreatedId">The new expense's id, after a successful
     /// <see cref="ExpenseService.CreateAsync"/> only — what its photos are then
     /// stored against.</param>
-    public sealed record ExpenseWriteResult(bool Success, HttpStatusCode? Status, long? CreatedId = null)
+    public sealed record ExpenseWriteResult(
+        bool Success,
+        HttpStatusCode? Status,
+        long? CreatedId = null,
+        string? Message = null)
     {
         public bool IsConflict => Status == HttpStatusCode.Conflict;
 
         public bool IsNotFound => Status == HttpStatusCode.NotFound;
 
-        public string ToMessage(string action) => Status switch
+        public string ToMessage(string action) => this switch
         {
-            HttpStatusCode.Conflict =>
+            { Status: HttpStatusCode.BadRequest or HttpStatusCode.Forbidden, Message: { } message } => message,
+            { Status: HttpStatusCode.Conflict } =>
                 "This expense changed since you opened it — it has been reloaded.",
-            HttpStatusCode.NotFound =>
+            { Status: HttpStatusCode.NotFound } =>
                 "That expense no longer exists. Reload to see the current list.",
-            HttpStatusCode.BadRequest =>
+            { Status: HttpStatusCode.BadRequest } =>
                 $"Could not {action} the expense: the server rejected the details.",
-            HttpStatusCode.Unauthorized =>
+            { Status: HttpStatusCode.Unauthorized } =>
                 "Your session has expired. Reload the page to sign in again.",
             _ => $"Could not {action} the expense. Is the API running?",
         };
@@ -104,12 +110,47 @@ namespace BillsFrontEndBlazor.Services
 
         private readonly HttpClient _http;
         private readonly ApiTokenAccessor _tokens;
+        private readonly SpaceState _spaces;
         private bool _tokenAttached;
 
-        public ExpenseService(HttpClient http, ApiTokenAccessor tokens)
+        public ExpenseService(HttpClient http, ApiTokenAccessor tokens, SpaceState spaces)
         {
             _http = http;
             _tokens = tokens;
+            _spaces = spaces;
+        }
+
+        private HttpRequestMessage CreateRequest(HttpMethod method, string uri, long? spaceId = null)
+        {
+            var request = new HttpRequestMessage(method, uri);
+            var effectiveSpaceId = spaceId ?? _spaces.ActiveSpaceId;
+
+            if (effectiveSpaceId is { } id)
+            {
+                request.Headers.Add(SpaceHeaders.HeaderName, id.ToString(CultureInfo.InvariantCulture));
+            }
+
+            return request;
+        }
+
+        private async Task<HttpResponseMessage> SendJsonAsync<T>(
+            HttpMethod method,
+            string uri,
+            T body,
+            CancellationToken ct)
+        {
+            using var request = CreateRequest(method, uri);
+            request.Content = JsonContent.Create(body);
+            return await _http.SendAsync(request, ct);
+        }
+
+        private async Task<HttpResponseMessage> SendWithoutBodyAsync(
+            HttpMethod method,
+            string uri,
+            CancellationToken ct)
+        {
+            using var request = CreateRequest(method, uri);
+            return await _http.SendAsync(request, ct);
         }
 
         private async Task AuthorizeAsync()
@@ -134,7 +175,11 @@ namespace BillsFrontEndBlazor.Services
         {
             await AuthorizeAsync();
 
-            return await _http.GetFromJsonAsync<CappedList<Expense>>($"{Route}?{query.ToQueryString()}", ct)
+            using var request = CreateRequest(HttpMethod.Get, $"{Route}?{query.ToQueryString()}");
+            using var response = await _http.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+
+            return await response.Content.ReadFromJsonAsync<CappedList<Expense>>(ct)
                    ?? new CappedList<Expense>();
         }
 
@@ -143,7 +188,11 @@ namespace BillsFrontEndBlazor.Services
             await AuthorizeAsync();
 
             var key = month.ToString("yyyy-MM", CultureInfo.InvariantCulture);
-            return await _http.GetFromJsonAsync<ExpenseSummary>($"{Route}/summary?month={key}", ct)
+            using var request = CreateRequest(HttpMethod.Get, $"{Route}/summary?month={key}");
+            using var response = await _http.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+
+            return await response.Content.ReadFromJsonAsync<ExpenseSummary>(ct)
                    ?? new ExpenseSummary();
         }
 
@@ -155,7 +204,10 @@ namespace BillsFrontEndBlazor.Services
 
             try
             {
-                return await _http.GetFromJsonAsync<Expense>($"{Route}/{id}", ct);
+                using var request = CreateRequest(HttpMethod.Get, $"{Route}/{id}");
+                using var response = await _http.SendAsync(request, ct);
+                response.EnsureSuccessStatusCode();
+                return await response.Content.ReadFromJsonAsync<Expense>(ct);
             }
             catch (HttpRequestException)
             {
@@ -176,11 +228,12 @@ namespace BillsFrontEndBlazor.Services
 
             try
             {
-                using var response = await _http.PostAsJsonAsync(Route, expense, ct);
+                using var response = await SendJsonAsync(HttpMethod.Post, Route, expense, ct);
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    return new ExpenseWriteResult(false, response.StatusCode);
+                    var message = await BillService.ReadMessageAsync(response, ct);
+                    return new ExpenseWriteResult(false, response.StatusCode, null, message);
                 }
 
                 Expense? created;
@@ -211,17 +264,20 @@ namespace BillsFrontEndBlazor.Services
         }
 
         public Task<ExpenseWriteResult> UpdateAsync(Expense expense, CancellationToken ct = default)
-            => SendAsync(() => _http.PutAsJsonAsync($"{Route}/{expense.Id}", expense, ct), ct);
+            => SendAsync(() => SendJsonAsync(HttpMethod.Put, $"{Route}/{expense.Id}", expense, ct), ct);
 
         /// <summary>The one write an expense a bill recorded allows: its date.
         /// Only the date and the version travel — the rest follows the
         /// bill.</summary>
         public Task<ExpenseWriteResult> ChangeDateAsync(Expense expense, CancellationToken ct = default)
-            => SendAsync(() => _http.PutAsJsonAsync(
-                $"{Route}/{expense.Id}/date", new { date = expense.Date, version = expense.Version }, ct), ct);
+            => SendAsync(() => SendJsonAsync(
+                HttpMethod.Put,
+                $"{Route}/{expense.Id}/date",
+                new { date = expense.Date, version = expense.Version },
+                ct), ct);
 
         public Task<ExpenseWriteResult> DeleteAsync(long id, CancellationToken ct = default)
-            => SendAsync(() => _http.DeleteAsync($"{Route}/{id}", ct), ct);
+            => SendAsync(() => SendWithoutBodyAsync(HttpMethod.Delete, $"{Route}/{id}", ct), ct);
 
         /// <summary>
         /// Has the API read a receipt. Nothing is stored by this: the reading
@@ -235,8 +291,9 @@ namespace BillsFrontEndBlazor.Services
 
             try
             {
-                using var form = PhotoForm(photos);
-                using var response = await _http.PostAsync(ReceiptReadRoute, form, ct);
+                using var request = CreateRequest(HttpMethod.Post, ReceiptReadRoute);
+                request.Content = PhotoForm(photos);
+                using var response = await _http.SendAsync(request, ct);
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -276,13 +333,14 @@ namespace BillsFrontEndBlazor.Services
             => SendAsync(
                 async () =>
                 {
-                    using var form = PhotoForm(photos);
-                    return await _http.PostAsync($"{Route}/{expenseId}/photos", form, ct);
+                    using var request = CreateRequest(HttpMethod.Post, $"{Route}/{expenseId}/photos");
+                    request.Content = PhotoForm(photos);
+                    return await _http.SendAsync(request, ct);
                 },
                 ct);
 
         public Task<ExpenseWriteResult> DeletePhotoAsync(long photoId, CancellationToken ct = default)
-            => SendAsync(() => _http.DeleteAsync($"{PhotoRoute}/{photoId}", ct), ct);
+            => SendAsync(() => SendWithoutBodyAsync(HttpMethod.Delete, $"{PhotoRoute}/{photoId}", ct), ct);
 
         /// <summary>
         /// One stored photo, for this app's own <c>/receipt-photo/{id}</c> to
@@ -290,14 +348,22 @@ namespace BillsFrontEndBlazor.Services
         /// ask the API itself. Headers only: the caller streams the body and
         /// disposes the response. Null when the API cannot be reached.
         /// </summary>
-        public async Task<HttpResponseMessage?> OpenPhotoAsync(long photoId, CancellationToken ct = default)
+        public Task<HttpResponseMessage?> OpenPhotoAsync(long photoId, CancellationToken ct = default) =>
+            OpenPhotoAsync(photoId, spaceId: null, ct);
+
+        /// <summary>Overload for <c>/receipt-photo/{id}?spaceId=...</c> passing
+        /// an explicit space ID from the proxy endpoint's query string.</summary>
+        public async Task<HttpResponseMessage?> OpenPhotoAsync(
+            long photoId,
+            long? spaceId,
+            CancellationToken ct = default)
         {
             await AuthorizeAsync();
 
             try
             {
-                return await _http.GetAsync(
-                    $"{PhotoRoute}/{photoId}", HttpCompletionOption.ResponseHeadersRead, ct);
+                using var request = CreateRequest(HttpMethod.Get, $"{PhotoRoute}/{photoId}", spaceId);
+                return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             }
             catch (HttpRequestException)
             {
@@ -331,8 +397,11 @@ namespace BillsFrontEndBlazor.Services
 
             try
             {
-                using var response = await _http.PostAsJsonAsync(
-                    $"{Route}/paid", new MarkPaidRequest { Ids = ids.ToList() }, ct);
+                using var response = await SendJsonAsync(
+                    HttpMethod.Post,
+                    $"{Route}/paid",
+                    new MarkPaidRequest { Ids = ids.ToList() },
+                    ct);
 
                 if (!response.IsSuccessStatusCode)
                 {
@@ -384,7 +453,8 @@ namespace BillsFrontEndBlazor.Services
             try
             {
                 using var response = await send();
-                return new ExpenseWriteResult(response.IsSuccessStatusCode, response.StatusCode);
+                var message = response.IsSuccessStatusCode ? null : await BillService.ReadMessageAsync(response, ct);
+                return new ExpenseWriteResult(response.IsSuccessStatusCode, response.StatusCode, null, message);
             }
             catch (HttpRequestException)
             {
