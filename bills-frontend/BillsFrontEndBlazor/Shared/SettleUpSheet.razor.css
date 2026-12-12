@@ -1,0 +1,53 @@
+.settle-dialog {
+    max-width: 28rem;
+}
+
+.settle-form {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.modal-header .btn-close {
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+}
+
+.modal-body .form-control,
+.modal-body .form-select,
+.modal-body .input-group-text {
+    min-height: 2.75rem;
+}
+
+.amount-date-row {
+    display: grid;
+    gap: .75rem;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.amount-input {
+    font-variant-numeric: tabular-nums;
+}
+
+.optional {
+    color: var(--faint);
+    font-size: .8rem;
+}
+
+.empty-note {
+    color: var(--muted);
+    font-size: .9375rem;
+}
+
+.modal-footer .btn {
+    min-height: 2.75rem;
+}
+
+@media (min-width: 420px) {
+    .amount-date-row {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+}

@@ -1,0 +1,362 @@
+@using BillsFrontEndBlazor.Models
+@using BillsMinimalApi.Contracts
+
+<section class="balances" aria-label="Space balances">
+    <div class="head">
+        <div class="head-copy">
+            <h2 class="title">Balances</h2>
+            <p class="subtitle">Who owes whom in this space.</p>
+        </div>
+
+        @if (CanRecordSettlement)
+        {
+            <button type="button"
+                    class="record-btn"
+                    disabled="@(DeletingSettlementId is not null)"
+                    @onclick="() => OnOpenSettleUp.InvokeAsync(null)">
+                <Icon Name="handshake" Size="16" />
+                <span>Record settle-up</span>
+            </button>
+        }
+    </div>
+
+    @if (LoadFailed && Balances is null)
+    {
+        <div class="error-row" role="alert">
+            <span>Could not load balances.</span>
+            <button type="button" class="retry-btn" @onclick="OnRetry">
+                <Icon Name="arrows-clockwise" Size="16" />
+                <span>Retry</span>
+            </button>
+        </div>
+    }
+    else if (Loading && Balances is null)
+    {
+        <p class="status-note" role="status">
+            <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+            Loading balances…
+        </p>
+    }
+    else if (Balances is { } data)
+    {
+        var names = BuildDisplayNames(data.Members, SpaceMembers);
+        var allSettled = data.Members.All(m => m.NetAmount == 0m);
+
+        @if (allSettled)
+        {
+            <div class="all-settled" role="status">
+                <Icon Name="check-circle" Size="18" />
+                <span>All settled up</span>
+            </div>
+        }
+        else
+        {
+            <ul class="member-pills">
+                @foreach (var member in data.Members)
+                {
+                    var isYou = CurrentUserId is not null
+                        && string.Equals(member.UserId, CurrentUserId, StringComparison.Ordinal);
+                    var label = ResolveName(names, member.UserId, member.DisplayName);
+                    var tone = member.NetAmount > 0m
+                        ? "is-owed"
+                        : member.NetAmount < 0m
+                            ? "owes"
+                            : "settled";
+
+                    <li class="pill @tone" @key="member.UserId">
+                        @if (isYou)
+                        {
+                            @if (member.NetAmount > 0m)
+                            {
+                                <span>You are owed <strong class="pill-amount">@Money.Format(member.NetAmount)</strong></span>
+                            }
+                            else if (member.NetAmount < 0m)
+                            {
+                                <span>You owe <strong class="pill-amount">@Money.Format(-member.NetAmount)</strong></span>
+                            }
+                            else
+                            {
+                                <span>You're settled up</span>
+                            }
+                        }
+                        else
+                        {
+                            @if (member.NetAmount > 0m)
+                            {
+                                <span>@label is owed <strong class="pill-amount">@Money.Format(member.NetAmount)</strong></span>
+                            }
+                            else if (member.NetAmount < 0m)
+                            {
+                                <span>@label owes <strong class="pill-amount">@Money.Format(-member.NetAmount)</strong></span>
+                            }
+                            else
+                            {
+                                <span>@label is settled up</span>
+                            }
+                        }
+                    </li>
+                }
+            </ul>
+        }
+
+        @if (data.Suggestions.Count > 0)
+        {
+            <div class="suggestions">
+                <h3 class="subhead">Suggested settle-ups</h3>
+                <ul class="suggestion-list">
+                    @foreach (var suggestion in data.Suggestions)
+                    {
+                        var fromLabel = ResolveName(names, suggestion.FromUserId, suggestion.FromName);
+                        var toLabel = ResolveName(names, suggestion.ToUserId, suggestion.ToName);
+
+                        <li class="suggestion-row" @key="@($"{suggestion.FromUserId}:{suggestion.ToUserId}")">
+                            <div class="suggestion-main">
+                                <span class="suggestion-transfer">@fromLabel → @toLabel</span>
+                                <span class="suggestion-amount">@Money.Format(suggestion.Amount)</span>
+                            </div>
+
+                            <button type="button"
+                                    class="settle-btn"
+                                    disabled="@(DeletingSettlementId is not null)"
+                                    @onclick="() => OnOpenSettleUp.InvokeAsync(suggestion)">
+                                Settle
+                            </button>
+                        </li>
+                    }
+                </ul>
+            </div>
+        }
+
+        @if (data.Settlements.Count > 0)
+        {
+            <div class="settlements-section">
+                <button type="button"
+                        class="settlements-toggle"
+                        aria-expanded="@_showSettlements"
+                        @onclick="ToggleSettlements">
+                    <Icon Name="@(_showSettlements ? "caret-down" : "caret-right")" Size="14" />
+                    <span>Recent settlements (@data.Settlements.Count)</span>
+                </button>
+
+                @if (_showSettlements)
+                {
+                    <ul class="settlement-list">
+                        @foreach (var settlement in data.Settlements)
+                        {
+                            var fromLabel = ResolveName(names, settlement.FromUserId, settlement.FromName);
+                            var toLabel = ResolveName(names, settlement.ToUserId, settlement.ToName);
+                            var isConfirming = _confirmDeleteId == settlement.Id;
+                            var isDeleting = DeletingSettlementId == settlement.Id;
+
+                            <li class="settlement-row" @key="settlement.Id">
+                                <div class="settlement-info">
+                                    <div class="settlement-line">
+                                        @fromLabel → @toLabel · <span class="settlement-amount">@Money.Format(settlement.Amount)</span> · @settlement.Date.ToString("MMM d")
+                                    </div>
+                                    @if (!string.IsNullOrWhiteSpace(settlement.Note))
+                                    {
+                                        <p class="settlement-note">@settlement.Note</p>
+                                    }
+                                </div>
+
+                                <div class="settlement-actions">
+                                    @if (settlement.IsLocked)
+                                    {
+                                        <span class="locked-badge"
+                                              tabindex="0"
+                                              title="@SpaceMessages.LockedByFormerMember"
+                                              aria-label="@SpaceMessages.LockedByFormerMember">
+                                            <Icon Name="lock-simple" Size="15" />
+                                            <span>Locked</span>
+                                        </span>
+                                    }
+                                    else if (isConfirming)
+                                    {
+                                        <span class="delete-prompt">Delete?</span>
+                                        <button type="button"
+                                                class="confirm-cancel-btn"
+                                                disabled="@(DeletingSettlementId is not null)"
+                                                @onclick="CancelDelete">
+                                            Cancel
+                                        </button>
+                                        <button type="button"
+                                                class="confirm-delete-btn"
+                                                disabled="@(DeletingSettlementId is not null)"
+                                                @onclick="() => ConfirmDeleteAsync(settlement)">
+                                            @if (isDeleting)
+                                            {
+                                                <span class="spinner-border spinner-border-sm me-1" role="status"></span>
+                                            }
+                                            Delete
+                                        </button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button"
+                                                class="delete-btn"
+                                                disabled="@(DeletingSettlementId is not null)"
+                                                @onclick="() => StartDelete(settlement.Id)">
+                                            <Icon Name="trash" Size="15" />
+                                            <span>Delete</span>
+                                        </button>
+                                    }
+                                </div>
+                            </li>
+                        }
+                    </ul>
+                }
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter]
+    public long? SpaceId { get; set; }
+
+    [Parameter]
+    public BalancesResponse? Balances { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<SpaceMemberDto>? SpaceMembers { get; set; }
+
+    [Parameter]
+    public bool Loading { get; set; }
+
+    [Parameter]
+    public bool LoadFailed { get; set; }
+
+    [Parameter]
+    public string? CurrentUserId { get; set; }
+
+    [Parameter]
+    public long? DeletingSettlementId { get; set; }
+
+    [Parameter]
+    public EventCallback OnRetry { get; set; }
+
+    [Parameter]
+    public EventCallback<SuggestedSettlementDto?> OnOpenSettleUp { get; set; }
+
+    [Parameter]
+    public EventCallback<SettlementDto> OnDeleteSettlement { get; set; }
+
+    private long? _lastSpaceId;
+    private bool _showSettlements;
+    private long? _confirmDeleteId;
+
+    private bool CanRecordSettlement =>
+        (Balances?.Members.Count ?? SpaceMembers?.Count ?? 0) >= 2;
+
+    protected override void OnParametersSet()
+    {
+        if (_lastSpaceId != SpaceId)
+        {
+            _lastSpaceId = SpaceId;
+            _showSettlements = false;
+            _confirmDeleteId = null;
+            return;
+        }
+
+        if (_confirmDeleteId is { } confirmingId
+            && (Balances is null || !Balances.Settlements.Any(s => s.Id == confirmingId && !s.IsLocked)))
+        {
+            _confirmDeleteId = null;
+        }
+    }
+
+    private void ToggleSettlements()
+    {
+        _showSettlements = !_showSettlements;
+        if (!_showSettlements)
+        {
+            _confirmDeleteId = null;
+        }
+    }
+
+    private void StartDelete(long settlementId)
+    {
+        if (DeletingSettlementId is not null)
+        {
+            return;
+        }
+
+        _confirmDeleteId = settlementId;
+    }
+
+    private void CancelDelete()
+    {
+        if (DeletingSettlementId is not null)
+        {
+            return;
+        }
+
+        _confirmDeleteId = null;
+    }
+
+    private async Task ConfirmDeleteAsync(SettlementDto settlement)
+    {
+        if (DeletingSettlementId is not null || settlement.IsLocked)
+        {
+            return;
+        }
+
+        await OnDeleteSettlement.InvokeAsync(settlement);
+        _confirmDeleteId = null;
+    }
+
+    private static Dictionary<string, string> BuildDisplayNames(
+        IReadOnlyList<MemberBalanceDto> balanceMembers,
+        IReadOnlyList<SpaceMemberDto>? spaceMembers)
+    {
+        var entries = new Dictionary<string, (string DisplayName, string Email)>(StringComparer.Ordinal);
+
+        if (spaceMembers is not null)
+        {
+            foreach (var member in spaceMembers)
+            {
+                entries[member.UserId] = (member.DisplayName, member.Email);
+            }
+        }
+
+        foreach (var member in balanceMembers)
+        {
+            var email = !string.IsNullOrWhiteSpace(member.Email)
+                ? member.Email
+                : entries.TryGetValue(member.UserId, out var existing) ? existing.Email : string.Empty;
+            entries[member.UserId] = (member.DisplayName, email);
+        }
+
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries.Values)
+        {
+            counts[entry.DisplayName] = counts.TryGetValue(entry.DisplayName, out var count)
+                ? count + 1
+                : 1;
+        }
+
+        var result = new Dictionary<string, string>(entries.Count, StringComparer.Ordinal);
+        foreach (var (userId, (displayName, email)) in entries)
+        {
+            var duplicate = counts.TryGetValue(displayName, out var count) && count > 1;
+            result[userId] = duplicate && !string.IsNullOrWhiteSpace(email)
+                ? $"{displayName} ({email})"
+                : displayName;
+        }
+
+        return result;
+    }
+
+    private static string ResolveName(
+        Dictionary<string, string> names,
+        string userId,
+        string fallbackName)
+    {
+        if (names.TryGetValue(userId, out var resolved) && !string.IsNullOrWhiteSpace(resolved))
+        {
+            return resolved;
+        }
+
+        return !string.IsNullOrWhiteSpace(fallbackName) ? fallbackName : "Former member";
+    }
+}
