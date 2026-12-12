@@ -201,7 +201,10 @@ render "nothing at this address" without ever asking the server.
 
 ### 🏠 Shared spaces
 
-<img src="../../docs/screenshots/shared-spaces-phone.png" width="300" alt="The space switcher sheet on a phone: Personal, the Home shared space with 2 members, Manage space, and New space">
+<p>
+  <img src="../../docs/screenshots/shared-spaces-phone.png" width="300" alt="The space switcher sheet on a phone: Personal, the Home shared space with 2 members, Manage space, and New space">
+  <img src="../../docs/screenshots/shared-balances-phone.png" width="300" alt="The Overview Balances card on a phone: net member balances, fewest-payment settle-up suggestions, and recent settlements">
+</p>
 
 - **Space switcher (`SpaceSwitcher`)** — lives in the mobile top bar and the
   desktop sidebar (including the collapsed icon rail). Lists your **Personal**
@@ -214,13 +217,35 @@ render "nothing at this address" without ever asking the server.
   shared space is active. Lets members rename the space, view the member list
   (showing email in parentheses if two members share a display name), generate,
   copy, or cancel single-use 7-day invite links, and leave the space (with a
-  confirmation step, and a last-member warning showing bill and expense counts
+  confirmation step, a `$0.00` balance guard surfacing
+  `SpaceMessages.SettleBeforeLeaving` inline if you still owe or are owed money
+  while others remain, and a last-member warning showing bill and expense counts
   before permanently deleting the space).
 - **Invite join flow (`/join/{token}`)** — `[Authorize]` page (`Pages/Join.razor`)
   that previews the invite (`GET /restapi/invites/{token}`), shows the space
   name and member count (or an "already in this space" message), joins on
   confirmation (`POST /restapi/invites/{token}/join`), reloads `SpaceState`,
   switches the active space to the joined space, and navigates to `/`.
+- **Balances & settle-ups (`BalancesCard`, `SettleUpSheet`)** — shown on the
+  Overview when a shared space is active (never in Personal). `BalancesCard`
+  shows each member's net balance pill ("You are owed", "You owe", "settled up")
+  or "All settled up", greedy fewest-payment **Suggested settle-ups** with a
+  one-tap **Settle** button, and collapsible **Recent settlements** with a
+  two-step delete (disabled with a lock note if either party left the space).
+  `SettleUpSheet` (`modal-fullscreen-sm-down`) opens pre-filled from a
+  suggestion or blank from **Record settle-up**, with From/To selects, `$`
+  amount (`inputmode="decimal"`), date, and optional note.
+- **Splits, editable payers, and departed-member locks (`SplitPicker`)** — in
+  shared spaces, `SplitPicker` (used across `ExpenseForm`, the Bills **New
+  bill** modal, and `RepeatSheet`) lets members tick who shares an item with a
+  live summary (`N ways · $X.XX each`), blocks unchecking the last participant,
+  and renders departed participants as disabled `Former member` chips. **Paid
+  by** selects let members choose who paid on expenses, paid bills, and
+  autopay repeating bills. Items involving a member who left show a `locked`
+  badge and lock note, disabling financial edits (amount, payer, split, unpay,
+  space move, and delete) while non-financial edits (category, payee/store,
+  due date/date) remain open. Personal spaces render zero split, payer, or
+  balance UI.
 - **Display names** — optional at `/Account/Register` and editable from the
   sidebar account button (`MainLayout` / `NavMenu`).
 
@@ -245,6 +270,9 @@ The page answers one question and then explains its own answer:
   month
 - **Late — oldest first** — the late bills as a list you can clear from, each row
   carrying its own *Mark paid*
+- **Balances (shared spaces only)** — `BalancesCard` renders net balances,
+  suggested settle-ups, and recent settlements alongside `SettleUpSheet` when a
+  shared space is active, and stays hidden in Personal space
 
 Everything on the page is cut from one "today", read once per render, so no two
 sections can disagree about where the boundary falls.
@@ -328,8 +356,10 @@ row is excluded from the bulk call, so the two paths cannot race on the same row
   outlined pill as the other three, and drops to its own line at 390px, because
   a native select is as wide as its longest option
 - **A ↻ button on every row**, lit while the bill repeats. Its title says how:
-  "Repeats every 2 months — Rent". It opens the **sheet** (`RepeatSheet`), which has *Repeats*,
-  *Pays itself*, *Charged to a card* and a preview line — "Next bill: …", "Adds 3
+  "Repeats every 2 months — Rent". It opens the **sheet** (`RepeatSheet`), which has
+  `SplitPicker` and (when paid) **Paid by** in shared spaces, *Repeats*,
+  *Pays itself*, **Autopay paid by** (in shared spaces when *Pays itself* is
+  checked), *Charged to a card* and a preview line — "Next bill: …", "Adds 3
   bills: …" — built from the same `RepeatSchedule` the API uses, so the two cannot
   disagree about a date. For a bill that already repeats the preview shows the
   server's `nextDueDate`, which is the schedule as saved, so a change made in the
@@ -339,14 +369,20 @@ row is excluded from the bulk call, so the two paths cannot race on the same row
   paid." when some of the new bills are due today or earlier. For a
   non-repeating, non-card-payment bill when you belong to more than one space,
   the sheet also shows a **Space** dropdown to move the bill to another space
-  (disabled if you pick a repeat schedule, or if the bill was paid by someone
-  else in a shared space)
+  (disabled if you pick a repeat schedule, if locked by a former member, or if
+  the bill was paid by someone else in a shared space)
 - **" · pays itself" on rows** that will be paid by themselves and are still ahead:
   "in 3 days · pays itself", and "pays itself" alone more than a week out. A bill
   due today reads just "due today": a series that pays itself is paid the moment
   it is read on or after its date, so one still unpaid is one you un-paid
-- **Three new fields in the New bill form:** Repeats, Pays itself and Charged to a
-  card, so a bill can start a series, or be charged to a card, as it is created
+- **Shared row labels & locks** — in shared spaces, `BillGroup` displays
+  `N ways · paid by {name}` and a `locked` tag when `IsLockedByFormerMember` is
+  true (disabling inline amount edits, unpaying, and delete while keeping
+  payee, due date, and category editable)
+- **Fields in the New bill form:** Repeats, Pays itself, Charged to a card, and
+  (in shared spaces) `SplitPicker` plus **Paid by** when marked already paid or
+  set to pay itself, so a bill can start a series, be split, or be charged to a
+  card as it is created
 
 When the API refuses a write, the toast shows its own sentence — a schedule that
 is out of range, a bill too far back, a bill that is both a card payment and
@@ -368,22 +404,28 @@ between Bills and Reports in the sidebar.
 - **Where it went** — `CategoryBreakdown` ranks the month's categories by cost,
   each with its share of the month
 - **The purchases** — `ExpenseGroup` lists them newest first, a month to a
-  group, each with an items toggle to show what was on the receipt; tapping a
+  group, each with an items toggle to show what was on the receipt (and in
+  shared spaces, split count, `paid by {name}`, and a `locked` tag when a
+  former member is involved); tapping a
   row opens it for editing. Narrow them with the All / Pending chips and a
   category filter. A pending row carries a pill that asks before it marks the
   purchase paid, the same arm-then-commit the Bills page's status pill uses;
-  select several and the bulk bar above the list marks them paid or deletes them
-  together
+  select several (non-locked standalone rows) and the bulk bar above the list
+  marks them paid or deletes them together
 - **Search** reaches store names and item names, across every month. While you
   are searching, the month switcher, the figures and the category ranking are
   hidden, because the results are not from one month; the list says when it is
   showing the newest 200 of more
 - **Add and edit** — `ExpenseForm` opens as a modal that fills a phone screen.
   It takes a store, date, total, category, whether it is paid, and any number of
-  items; an item's amount can be negative for a discount line. When you belong
-  to more than one space, editing or adding a standalone expense also shows a
-  **Space** dropdown to move it between spaces (disabled with "Only {payer} can
-  move this." when someone else paid it in a shared space)
+  items; an item's amount can be negative for a discount line. In shared spaces,
+  it also includes a **Paid by** select and `SplitPicker` (disabling total, payer,
+  split, and delete with a lock note when `IsLockedByFormerMember` is true, while
+  keeping store, date, category, and items editable when total matches). When
+  you belong to more than one space, editing or adding a standalone expense also
+  shows a **Space** dropdown to move it between spaces (disabled when locked by
+  a former member, or with "Only {payer} can move this." when someone else paid
+  it in a shared space)
 - **From a bill** — a bill marked paid shows up here, tagged "from bill". Tapping
   it opens a date-only form: the store, total and category are shown as text,
   because the bill owns them (the API would answer 409 to a full edit or a
@@ -621,9 +663,9 @@ the publishing page is a subscriber too.
 A RESTful ASP.NET Core Minimal API (`/restapi/BillDtos`) supporting GET, POST,
 PUT, and DELETE. See the [API README](../../BillsMinimalApi/README.md).
 
-`BillService` and `ExpenseService` forward the active space from
-`SpaceState.ActiveSpaceId` via the `X-Space-Id` header (or `?spaceId=` on the
-HTTP proxy endpoints `/reports/bills.csv` and `/receipt-photo/{id}`);
+`BillService`, `ExpenseService`, and `BalanceService` forward the active space
+from `SpaceState.ActiveSpaceId` via the `X-Space-Id` header (or `?spaceId=` on
+the HTTP proxy endpoints `/reports/bills.csv` and `/receipt-photo/{id}`);
 `SpaceService` calls the user-scoped `/auth/me`, `/restapi/spaces`, and
 `/restapi/invites` routes without `X-Space-Id`. Data is
 scoped server-side by an EF Core global query filter, so asking for a space you
@@ -701,9 +743,12 @@ pages. Toasts dismiss themselves after four seconds.
       `/receipt-photo/{id}`, and the CSV endpoint closed to anonymous visitors
 - [x] Shared spaces — space switcher (phone top bar + desktop sidebar,
       remembered in `localStorage`), Manage Space sheet (rename, members,
-      single-use 7-day invite links, leave with last-member delete guard),
-      `/join/{token}` invite flow, and moving non-repeating bills and standalone
-      expenses between spaces
+      single-use 7-day invite links, leave with `$0.00` balance guard and
+      last-member delete guard), `/join/{token}` invite flow, moving
+      non-repeating bills and standalone expenses between spaces, shared-space
+      splits (`SplitPicker`) and editable payers (`ExpenseForm`, New Bill modal,
+      `RepeatSheet`), Overview `BalancesCard` & `SettleUpSheet`, and
+      departed-member lock UX (with zero split/payer/balance UI in Personal)
 - [x] Overview built around one sentence: what you owe, how much of it is late,
       how old the oldest is, what lands in the next 30 days
 - [x] Overdue as a derived first-class state — filter, count, aging strip,
