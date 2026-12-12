@@ -1,14 +1,22 @@
+using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
 using BillsMinimalApi.RateLimiting;
 using BillsMinimalApi.Spaces;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
+using Serilog.Formatting.Compact;
 
 namespace BillsMinimalApi.Tests;
 
@@ -453,5 +461,89 @@ public sealed class InviteEndpointsTests : ApiTestBase
 
         Assert.Equal(2, policies.Count);
         Assert.All(policies, p => Assert.Equal(RateLimitSetup.AuthPolicy, p.Policy));
+    }
+
+    [Fact]
+    public async Task Serilog_request_logs_and_json_properties_redact_raw_invite_tokens()
+    {
+        var sink = new CapturingSerilogSink();
+        var previousLogger = Log.Logger;
+
+        var factory = new WebApplicationFactory<Program>()
+            .WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            {
+                services.AddSingleton<ILogEventSink>(sink);
+            }));
+
+        try
+        {
+            using var anon = factory.CreateClient();
+
+            async Task<HttpClient> LoginOnFactoryAsync(string email)
+            {
+                var loginResp = await anon.PostAsJsonAsync("/auth/login", new LoginRequest
+                {
+                    Email = email,
+                    Password = PostgresApiFixture.Password,
+                });
+                loginResp.EnsureSuccessStatusCode();
+                var auth = (await loginResp.Content.ReadFromJsonAsync<AuthResponse>())!;
+                var client = factory.CreateClient();
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth.Token);
+                return client;
+            }
+
+            using var creatorClient = await LoginOnFactoryAsync(PostgresApiFixture.UserEmail);
+            using var joinerClient = await LoginOnFactoryAsync(PostgresApiFixture.OtherUserEmail);
+
+            var space = await CreateSpaceAsync(creatorClient, "Redacted Request Space");
+            var invite = await CreateInviteAsync(creatorClient, space.Id);
+
+            var previewResp = await joinerClient.GetAsync($"{InvitesRoute}/{invite.Token}");
+            Assert.Equal(HttpStatusCode.OK, previewResp.StatusCode);
+
+            var joinResp = await joinerClient.PostAsync($"{InvitesRoute}/{invite.Token}/join", content: null);
+            Assert.Equal(HttpStatusCode.OK, joinResp.StatusCode);
+
+            var formatter = new CompactJsonFormatter();
+            var renderedLines = new List<string>();
+            var jsonLines = new List<string>();
+
+            foreach (var logEvent in sink.Events)
+            {
+                renderedLines.Add(logEvent.RenderMessage());
+
+                using var writer = new StringWriter();
+                formatter.Format(logEvent, writer);
+                jsonLines.Add(writer.ToString());
+            }
+
+            // Confirm request logging actually emitted sanitized paths for preview and join,
+            // and left non-invite routes untouched.
+            Assert.Contains(renderedLines, m => m.Contains("HTTP \"GET\" \"/restapi/invites/{token}\" responded 200", StringComparison.Ordinal));
+            Assert.Contains(renderedLines, m => m.Contains("HTTP \"POST\" \"/restapi/invites/{token}/join\" responded 200", StringComparison.Ordinal));
+            Assert.Contains(renderedLines, m => m.Contains($"HTTP \"POST\" \"{SpacesRoute}/{space.Id}/invites\" responded 201", StringComparison.Ordinal));
+            Assert.Contains(jsonLines, j => j.Contains("\"RequestPath\":\"/restapi/invites/{token}\"", StringComparison.Ordinal));
+            Assert.Contains(jsonLines, j => j.Contains("\"RequestPath\":\"/restapi/invites/{token}/join\"", StringComparison.Ordinal));
+
+            // Neither rendered console messages nor compact JSON properties may contain the raw token
+            // (covering both UseSerilogRequestLogging and HostingLogScope on "Invite accepted").
+            Assert.DoesNotContain(renderedLines, m => m.Contains(invite.Token, StringComparison.Ordinal));
+            Assert.DoesNotContain(jsonLines, j => j.Contains(invite.Token, StringComparison.Ordinal));
+        }
+        finally
+        {
+            await factory.DisposeAsync();
+            Log.Logger = previousLogger;
+        }
+    }
+
+    private sealed class CapturingSerilogSink : ILogEventSink
+    {
+        private readonly ConcurrentQueue<LogEvent> _events = new();
+
+        public IReadOnlyList<LogEvent> Events => _events.ToList();
+
+        public void Emit(LogEvent logEvent) => _events.Enqueue(logEvent);
     }
 }
