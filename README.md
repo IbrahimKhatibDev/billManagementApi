@@ -359,9 +359,9 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-1,260 tests in two projects, split by what they need to run:
+1,263 tests in two projects, split by what they need to run:
 
-**445 integration tests** covering the full API surface — CRUD, optimistic
+**446 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
 report aggregates, the expense routes, receipt photos and their four-photo cap, reading a receipt through a stand-in for the model, the per-user read limit, changing the date of an expense a bill
@@ -376,7 +376,7 @@ and one user getting **404** rather than 403 on another user's or non-member
 space's bill or expense for GET, PUT and DELETE alike. 403 would confirm the row
 or space exists, which is a thing user B should not be able to learn.
 
-**815 unit tests** over the arithmetic underneath it: the report date presets,
+**817 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category

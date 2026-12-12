@@ -1278,12 +1278,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-1,260 tests across two projects, split by what they need to run:
+1,263 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 815 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 445 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 817 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 446 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1310,7 +1310,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-445 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+446 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their
