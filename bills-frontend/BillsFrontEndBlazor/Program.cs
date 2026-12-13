@@ -81,6 +81,13 @@ builder.Services.AddHttpClient<BalanceService>(client =>
     client.BaseAddress = new Uri(apiBaseUrl);
 });
 
+// Billing overview, Stripe Checkout, and Customer Portal. Same base address
+// and per-request bearer header pattern as SpaceService.
+builder.Services.AddHttpClient<BillingService>(client =>
+{
+    client.BaseAddress = new Uri(apiBaseUrl);
+});
+
 // The one client that must not carry a bearer token, because it is how one is
 // obtained. Same base address, separate registration.
 builder.Services.AddHttpClient<ApiAuthClient>(client =>
@@ -165,10 +172,9 @@ app.MapRazorPages();
 // so an export can never cover a different set of bills than the page it was
 // downloaded from.
 //
-// The window is then handed to the API rather than applied to a full list here:
-// the list endpoint pages, so "download everything and filter it" would export
-// the first ten bills. GetAllInRangeAsync walks the pages and the database does
-// the filtering and the ordering.
+// The window is handed to the API's Pro-only /export endpoint rather than
+// walked page-by-page here: the database filters and sorts, and Free accounts
+// are redirected to the Billing page instead of receiving an error screen.
 app.MapGet("/reports/bills.csv", async (
     string? range,
     long? spaceId,
@@ -185,31 +191,29 @@ app.MapGet("/reports/bills.csv", async (
     var today = DateTime.UtcNow.Date;
     var (from, to) = reportRange.Window(today);
 
-    List<Bill> rows;
+    var export = await bills.GetExportInRangeAsync(from, to, spaceId, ct);
 
-    try
+    if (export.IsPaymentRequired)
     {
-        rows = await bills.GetAllInRangeAsync(from, to, spaceId, ct);
+        return Results.Redirect("/billing?upgrade=csv_export");
     }
-    catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
-    {
-        return Results.NotFound();
-    }
-    catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-    {
-        return Results.Unauthorized();
-    }
-    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+
+    if (!export.Success || export.Bills is null)
     {
         // A browser downloading a file has nowhere to show a toast, so this has
         // to be an honest status code rather than an empty CSV that looks like
         // "you have no bills".
-        return Results.Problem(
-            "Could not reach the bills API.",
-            statusCode: StatusCodes.Status502BadGateway);
+        return export.Status switch
+        {
+            System.Net.HttpStatusCode.NotFound => Results.NotFound(),
+            System.Net.HttpStatusCode.Unauthorized => Results.Unauthorized(),
+            _ => Results.Problem(
+                "Could not reach the bills API.",
+                statusCode: StatusCodes.Status502BadGateway),
+        };
     }
 
-    var csv = BillCsvWriter.Write(rows, today);
+    var csv = BillCsvWriter.Write(export.Bills, today);
 
     // With a BOM: Excel on Windows otherwise decodes the file as the system
     // code page, which mangles any payee name that is not pure ASCII.

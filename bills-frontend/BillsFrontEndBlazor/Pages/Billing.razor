@@ -1,0 +1,442 @@
+@page "/billing"
+@attribute [Authorize]
+
+<PageTitle>Billing</PageTitle>
+
+<div class="billing">
+
+    <header class="page-head">
+        <div>
+            <h1>Billing &amp; usage</h1>
+            <p class="lede">Your plan, monthly limits, and subscription settings.</p>
+        </div>
+
+        <div class="head-actions">
+            <button type="button" class="ghost" @onclick="LoadOverviewAsync" disabled="@IsBusy">
+                <Icon Name="arrows-clockwise" Size="16" Class="me-1" />
+                Refresh
+            </button>
+
+            <ThemeSwitcher />
+        </div>
+    </header>
+
+    @if (_isSyncingCheckout)
+    {
+        <div class="notice notice-info" role="status">
+            <span class="spinner-border spinner-border-sm notice-spinner" aria-hidden="true"></span>
+            <span class="notice-text">Confirming your Pro subscription…</span>
+        </div>
+    }
+    else if (_bannerKind != BannerKind.None && !string.IsNullOrWhiteSpace(_bannerMessage))
+    {
+        <div class="@BannerClass" role="@(_bannerKind == BannerKind.Error ? "alert" : "status")">
+            <Icon Name="@BannerIcon" Size="18" Class="notice-icon" />
+            <span class="notice-text">@_bannerMessage</span>
+            <button type="button" class="notice-dismiss" aria-label="Dismiss notice" @onclick="DismissBanner">
+                <Icon Name="x" Size="16" />
+            </button>
+        </div>
+    }
+
+    @if (_loadFailed && _overview is null)
+    {
+        <div class="notice notice-error notice-wrap" role="alert">
+            <Icon Name="warning-octagon" Size="20" Class="notice-icon" />
+            <span class="notice-text">@(_loadError ?? "Could not reach the billing API.")</span>
+            <button type="button" class="ghost" @onclick="LoadOverviewAsync" disabled="@IsBusy">
+                <Icon Name="arrows-clockwise" Size="16" Class="me-1" />
+                Retry
+            </button>
+        </div>
+    }
+    else if (_isLoading && _overview is null)
+    {
+        <p class="state">Loading billing details…</p>
+    }
+    else if (_overview is { } overview)
+    {
+        @if (_loadFailed && !string.IsNullOrWhiteSpace(_loadError))
+        {
+            <div class="notice notice-error" role="alert">
+                <Icon Name="warning-octagon" Size="18" Class="notice-icon" />
+                <span class="notice-text">@_loadError</span>
+            </div>
+        }
+
+        <section class="card plan-card" aria-labelledby="current-plan-heading">
+            <div class="plan-top">
+                <div class="plan-identity">
+                    <span class="eyebrow">Current plan</span>
+                    <div class="plan-title-row">
+                        <h2 id="current-plan-heading">@PlanTitle(overview.Plan)</h2>
+                        <span class="tier-pill @(overview.Plan == PlanTier.Pro ? "is-pro" : null)">
+                            @PlanTitle(overview.Plan)
+                        </span>
+                    </div>
+                </div>
+
+                <span class="plan-price">
+                    @if (overview.Plan == PlanTier.Pro)
+                    {
+                        @(!string.IsNullOrWhiteSpace(overview.ProMonthlyPriceLabel)
+                            ? overview.ProMonthlyPriceLabel
+                            : "Monthly plan")
+                    }
+                    else
+                    {
+                        <text>$0 / month</text>
+                    }
+                </span>
+            </div>
+
+            <p class="plan-status @(overview.Status == SubscriptionStatus.PastDue ? "is-late" : null)">
+                @if (overview.Status == SubscriptionStatus.PastDue)
+                {
+                    <Icon Name="warning" Size="16" Class="me-1" />
+                }
+                @StatusHeadline(overview)
+            </p>
+
+            @if (_actionError is not null)
+            {
+                <div class="action-error" role="alert">
+                    <Icon Name="warning-octagon" Size="16" />
+                    <span>@_actionError</span>
+                </div>
+            }
+
+            <div class="plan-actions">
+                @if (overview.Plan == PlanTier.Free)
+                {
+                    <button type="button" class="action-primary"
+                            disabled="@IsUpgradeDisabled"
+                            @onclick="StartCheckoutAsync">
+                        @if (_activeAction == BillingAction.Checkout)
+                        {
+                            <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                        }
+                        else
+                        {
+                            <Icon Name="sparkle" Size="16" Class="me-2" />
+                        }
+                        Upgrade to Pro
+                    </button>
+
+                    @if (overview.HasBillingAccount)
+                    {
+                        <button type="button" class="ghost"
+                                disabled="@IsPortalDisabled"
+                                @onclick="OpenPortalAsync">
+                            @if (_activeAction == BillingAction.Portal)
+                            {
+                                <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                            }
+                            else
+                            {
+                                <Icon Name="arrow-square-out" Size="16" Class="me-2" />
+                            }
+                            Billing history
+                        </button>
+                    }
+                }
+                else
+                {
+                    <button type="button" class="action-primary"
+                            disabled="@IsPortalDisabled"
+                            @onclick="OpenPortalAsync">
+                        @if (_activeAction == BillingAction.Portal)
+                        {
+                            <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                        }
+                        else
+                        {
+                            <Icon Name="arrow-square-out" Size="16" Class="me-2" />
+                        }
+                        Manage billing
+                    </button>
+                }
+            </div>
+
+            @if (overview.IsDemoAccount)
+            {
+                <p class="plan-note">
+                    The shared demo account cannot subscribe — register your own account to upgrade.
+                </p>
+            }
+            else if (!overview.BillingConfigured)
+            {
+                <p class="plan-note">
+                    Billing isn't set up on this server yet.
+                </p>
+            }
+        </section>
+
+        <section class="card usage-card" aria-labelledby="usage-heading">
+            <div class="section-head">
+                <h2 id="usage-heading">Usage this month</h2>
+                <span class="usage-month">@FormatUsageMonth(overview.Usage.UsageMonth)</span>
+            </div>
+
+            <div class="meter-list">
+                @{
+                    var scansUsed = overview.Usage.ScansUsedThisMonth;
+                    var scansLimit = overview.Limits.MonthlyReceiptScans;
+                    var scansPercent = ComputeBarPercent(scansUsed, scansLimit);
+                    var scansWarn = IsAtOrOverCap(scansUsed, scansLimit);
+                }
+                <div class="meter-row">
+                    <div class="meter-head">
+                        <span class="meter-label">Receipt scans</span>
+                        <span class="meter-value @(scansWarn ? "is-warning" : null)">
+                            @scansUsed / @scansLimit
+                        </span>
+                    </div>
+                    <div class="meter-track"
+                         role="progressbar"
+                         aria-label="Receipt scans: @scansUsed of @scansLimit"
+                         aria-valuemin="0"
+                         aria-valuemax="@scansLimit"
+                         aria-valuenow="@scansUsed">
+                        <div class="meter-fill @(scansWarn ? "is-warning" : null)"
+                             style="width: @FormatPercentCss(scansPercent)%"></div>
+                    </div>
+                    <p class="meter-caption">
+                        Resets on the 1st of each month (UTC)
+                        @if (IsOverCap(scansUsed, scansLimit))
+                        {
+                            <span class="meter-over"> · Over limit</span>
+                        }
+                    </p>
+                </div>
+
+                @{
+                    var bytesUsed = overview.Usage.PhotoStorageUsedBytes;
+                    var bytesLimit = overview.Limits.PhotoStorageBytes;
+                    var storagePercent = ComputeBarPercent(bytesUsed, bytesLimit);
+                    var storageWarn = IsAtOrOverCap(bytesUsed, bytesLimit);
+                    var usedStorageLabel = FormatStorageBytes(bytesUsed);
+                    var limitStorageLabel = FormatStorageBytes(bytesLimit);
+                }
+                <div class="meter-row">
+                    <div class="meter-head">
+                        <span class="meter-label">Photo storage</span>
+                        <span class="meter-value @(storageWarn ? "is-warning" : null)">
+                            @usedStorageLabel / @limitStorageLabel
+                        </span>
+                    </div>
+                    <div class="meter-track"
+                         role="progressbar"
+                         aria-label="Photo storage: @usedStorageLabel of @limitStorageLabel"
+                         aria-valuemin="0"
+                         aria-valuemax="100"
+                         aria-valuenow="@((int)Math.Round(storagePercent))">
+                        <div class="meter-fill @(storageWarn ? "is-warning" : null)"
+                             style="width: @FormatPercentCss(storagePercent)%"></div>
+                    </div>
+                    @if (IsOverCap(bytesUsed, bytesLimit))
+                    {
+                        <p class="meter-caption meter-over">
+                            Over limit — existing photos stay viewable and deletable.
+                        </p>
+                    }
+                </div>
+
+                @{
+                    var spacesUsed = overview.Usage.SharedSpacesCount;
+                    var spacesLimit = overview.Limits.MaxSharedSpaces;
+                    var spacesPercent = ComputeBarPercent(spacesUsed, spacesLimit);
+                    var spacesWarn = IsAtOrOverCap(spacesUsed, spacesLimit);
+                }
+                <div class="meter-row">
+                    <div class="meter-head">
+                        <span class="meter-label">Shared spaces</span>
+                        <span class="meter-value @(spacesWarn ? "is-warning" : null)">
+                            @spacesUsed / @spacesLimit
+                        </span>
+                    </div>
+                    <div class="meter-track"
+                         role="progressbar"
+                         aria-label="Shared spaces: @spacesUsed of @spacesLimit"
+                         aria-valuemin="0"
+                         aria-valuemax="@spacesLimit"
+                         aria-valuenow="@spacesUsed">
+                        <div class="meter-fill @(spacesWarn ? "is-warning" : null)"
+                             style="width: @FormatPercentCss(spacesPercent)%"></div>
+                    </div>
+                    <p class="meter-caption">
+                        Up to @overview.Limits.MaxMembersPerSharedSpace members per shared space
+                        @if (IsOverCap(spacesUsed, spacesLimit))
+                        {
+                            <span class="meter-over"> · Over limit — existing spaces stay accessible</span>
+                        }
+                    </p>
+                </div>
+
+                @{
+                    var accountsUsed = overview.Usage.BankAccountsCount;
+                }
+                <div class="meter-row">
+                    @if (overview.Limits.MaxBankAccounts is { } accountsLimit)
+                    {
+                        var accountsPercent = ComputeBarPercent(accountsUsed, accountsLimit);
+                        var accountsWarn = IsAtOrOverCap(accountsUsed, accountsLimit);
+
+                        <div class="meter-head">
+                            <span class="meter-label">Bank accounts</span>
+                            <span class="meter-value @(accountsWarn ? "is-warning" : null)">
+                                @accountsUsed / @accountsLimit
+                            </span>
+                        </div>
+                        <div class="meter-track"
+                             role="progressbar"
+                             aria-label="Bank accounts: @accountsUsed of @accountsLimit"
+                             aria-valuemin="0"
+                             aria-valuemax="@accountsLimit"
+                             aria-valuenow="@accountsUsed">
+                            <div class="meter-fill @(accountsWarn ? "is-warning" : null)"
+                                 style="width: @FormatPercentCss(accountsPercent)%"></div>
+                        </div>
+                        @if (IsOverCap(accountsUsed, accountsLimit))
+                        {
+                            <p class="meter-caption meter-over">
+                                Over limit — existing bank accounts stay accessible.
+                            </p>
+                        }
+                    }
+                    else
+                    {
+                        <div class="meter-head">
+                            <span class="meter-label">Bank accounts</span>
+                            <span class="meter-value">@accountsUsed · Unlimited</span>
+                        </div>
+                        <div class="meter-track is-unlimited" aria-hidden="true"></div>
+                        <p class="meter-caption">Unlimited bank accounts for CSV import</p>
+                    }
+                </div>
+            </div>
+        </section>
+
+        <section class="comparison" aria-labelledby="compare-heading">
+            <h2 id="compare-heading" class="comparison-title">Compare plans</h2>
+
+            <div class="tiers-grid">
+                <article class="card tier-card @(overview.Plan == PlanTier.Free ? "is-current" : null)">
+                    <div class="tier-head">
+                        <div>
+                            <h3>Free</h3>
+                            <p class="tier-price">$0 / month</p>
+                        </div>
+                        @if (overview.Plan == PlanTier.Free)
+                        {
+                            <span class="tier-tag">Current plan</span>
+                        }
+                    </div>
+
+                    <ul class="tier-features">
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Bills, repeating bills, manual expenses: <strong>Unlimited</strong></span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Receipt scans (AI vision read): <strong>5 / month</strong> (UTC calendar month)</span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Receipt photo storage: <strong>50 MB</strong></span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Shared spaces (beyond Personal): <strong>1</strong></span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Members per shared space: <strong>Up to 2</strong></span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Bank accounts (CSV import): <strong>1</strong></span>
+                        </li>
+                        <li class="is-excluded">
+                            <Icon Name="minus" Size="16" Class="tier-icon" />
+                            <span>Reports CSV export: <strong>Not included</strong></span>
+                        </li>
+                    </ul>
+                </article>
+
+                <article class="card tier-card @(overview.Plan == PlanTier.Pro ? "is-current" : null) @(HighlightProTier ? "is-highlighted" : null)">
+                    <div class="tier-head">
+                        <div>
+                            <h3>Pro (Monthly)</h3>
+                            <p class="tier-price">
+                                @(!string.IsNullOrWhiteSpace(overview.ProMonthlyPriceLabel)
+                                    ? overview.ProMonthlyPriceLabel
+                                    : "Monthly plan")
+                            </p>
+                        </div>
+                        @if (overview.Plan == PlanTier.Pro)
+                        {
+                            <span class="tier-tag is-pro">Current plan</span>
+                        }
+                        else if (HighlightProTier)
+                        {
+                            <span class="tier-tag is-pro">Recommended</span>
+                        }
+                    </div>
+
+                    <ul class="tier-features">
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Bills, repeating bills, manual expenses: <strong>Unlimited</strong></span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Receipt scans (AI vision read): <strong>150 / month</strong> (UTC calendar month)</span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Receipt photo storage: <strong>2 GB</strong></span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Shared spaces (beyond Personal): <strong>Up to 5</strong></span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Members per shared space: <strong>Up to 10</strong> (if any current member is Pro)</span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Bank accounts (CSV import): <strong>Unlimited</strong></span>
+                        </li>
+                        <li>
+                            <Icon Name="check" Size="16" Class="tier-icon" />
+                            <span>Reports CSV export: <strong>Included</strong></span>
+                        </li>
+                    </ul>
+
+                    @if (overview.Plan == PlanTier.Free && !overview.IsDemoAccount && overview.BillingConfigured)
+                    {
+                        <div class="tier-cta">
+                            <button type="button" class="action-primary"
+                                    disabled="@IsUpgradeDisabled"
+                                    @onclick="StartCheckoutAsync">
+                                @if (_activeAction == BillingAction.Checkout)
+                                {
+                                    <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                                }
+                                else
+                                {
+                                    <Icon Name="sparkle" Size="16" Class="me-2" />
+                                }
+                                Upgrade to Pro
+                            </button>
+                        </div>
+                    }
+                </article>
+            </div>
+        </section>
+    }
+
+</div>

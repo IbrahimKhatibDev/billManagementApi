@@ -125,6 +125,21 @@ namespace BillsFrontEndBlazor.Services
         public bool IsCapped => Bills.Count < TotalCount;
     }
 
+    /// <summary>
+    /// Outcome of <c>GET /restapi/BillDtos/export</c>, distinguishing a Pro
+    /// plan gate (<c>402 Payment Required</c>) from success and connectivity or
+    /// authorization failures.
+    /// </summary>
+    public sealed record BillExportResult(
+        bool Success,
+        List<Bill>? Bills,
+        HttpStatusCode? Status,
+        QuotaError? Quota = null,
+        string? Message = null)
+    {
+        public bool IsPaymentRequired => Status == HttpStatusCode.PaymentRequired;
+    }
+
     public class BillService
     {
         private readonly HttpClient _http;
@@ -344,6 +359,57 @@ namespace BillsFrontEndBlazor.Services
         }
 
         /// <summary>
+        /// Every bill in a due-date window from the Pro-only <c>/export</c>
+        /// endpoint, distinguishing <c>402 Payment Required</c> from success
+        /// and connectivity or authorization failures.
+        /// </summary>
+        public async Task<BillExportResult> GetExportInRangeAsync(
+            DateTime? from,
+            DateTime? to,
+            long? spaceId = null,
+            CancellationToken ct = default)
+        {
+            await AuthorizeAsync();
+
+            try
+            {
+                var url = $"{Route}/export{SummaryQuery(from, to)}";
+                using var request = CreateRequest(HttpMethod.Get, url, spaceId);
+                using var response = await _http.SendAsync(request, ct);
+
+                if (response.StatusCode == HttpStatusCode.PaymentRequired)
+                {
+                    var quota = await QuotaError.TryReadAsync(response, ct);
+                    return new BillExportResult(false, null, response.StatusCode, quota, quota?.Message);
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    var message = await ReadMessageAsync(response, ct);
+                    return new BillExportResult(false, null, response.StatusCode, null, message);
+                }
+
+                try
+                {
+                    var rows = await response.Content.ReadFromJsonAsync<List<Bill>>(ct) ?? new List<Bill>();
+                    return new BillExportResult(true, rows, response.StatusCode);
+                }
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    return new BillExportResult(false, null, response.StatusCode, null, "Could not read export response.");
+                }
+            }
+            catch (HttpRequestException ex)
+            {
+                return new BillExportResult(false, null, ex.StatusCode);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return new BillExportResult(false, null, null);
+            }
+        }
+
+        /// <summary>
         /// Walks the paged endpoint until the query is exhausted or
         /// <paramref name="cap"/> rows are in hand.
         /// <para>
@@ -408,12 +474,12 @@ namespace BillsFrontEndBlazor.Services
 
             if (from is { } start)
             {
-                parts.Add($"from={start:yyyy-MM-dd}");
+                parts.Add($"from={start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}");
             }
 
             if (to is { } end)
             {
-                parts.Add($"to={end:yyyy-MM-dd}");
+                parts.Add($"to={end.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}");
             }
 
             return parts.Count == 0 ? string.Empty : $"?{string.Join("&", parts)}";
