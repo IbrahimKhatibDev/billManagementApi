@@ -312,6 +312,7 @@ app.MapReceiptPhotoEndpoints();
 app.MapReceiptEndpoints();
 app.MapBankAccountEndpoints();
 app.MapImportEndpoints();
+app.MapBillingEndpoints();
 
 app.Run();
 
