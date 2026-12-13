@@ -1,6 +1,6 @@
 namespace BillsMinimalApi.Contracts;
 
-public sealed record MeDto(string Id, string Email, string DisplayName);
+public sealed record MeDto(string Id, string Email, string DisplayName, PlanTier Plan = PlanTier.Free);
 
 public sealed record UpdateMeRequest(string DisplayName);
 
