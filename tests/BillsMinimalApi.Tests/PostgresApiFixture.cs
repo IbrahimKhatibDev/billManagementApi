@@ -188,6 +188,9 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         // from the running host instead of being constructed by the test.
         (Client, OwnerId, PersonalSpaceId) = await RegisterAsync(UserEmail);
         (OtherClient, OtherOwnerId, OtherPersonalSpaceId) = await RegisterAsync(OtherUserEmail);
+
+        await SetUserSubscriptionAsync(OwnerId, SubscriptionStatus.Active);
+        await SetUserSubscriptionAsync(OtherOwnerId, SubscriptionStatus.Active);
     }
 
     /// <summary>Creates a client carrying the given bearer token.</summary>
@@ -295,12 +298,15 @@ public sealed class PostgresApiFixture : IAsyncLifetime
 
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        // All space-owned and bank tables named explicitly; non-Personal spaces
+        // All space-owned, bank, and billing tables named explicitly; non-Personal spaces
         // are deleted while user-a, user-b, and demo's Personal spaces stay.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"BankRows\", \"BankAccounts\", \"Bills\", \"BillSplits\", \"BillSeries\", \"Expenses\", \"ExpenseSplits\", \"ExpenseItems\", \"ReceiptPhotos\", \"PendingPhotoDeletions\", \"Settlements\", \"SpaceInvites\" RESTART IDENTITY CASCADE");
+            "TRUNCATE \"BankRows\", \"BankAccounts\", \"Bills\", \"BillSplits\", \"BillSeries\", \"Expenses\", \"ExpenseSplits\", \"ExpenseItems\", \"ReceiptPhotos\", \"PendingPhotoDeletions\", \"Settlements\", \"SpaceInvites\", \"ProcessedStripeEvents\", \"ReceiptScanUsages\", \"UserSubscriptions\" RESTART IDENTITY CASCADE");
         await db.Database.ExecuteSqlRawAsync(
             "DELETE FROM \"Spaces\" WHERE NOT \"IsPersonal\"");
+
+        await SetUserSubscriptionAsync(OwnerId, SubscriptionStatus.Active);
+        await SetUserSubscriptionAsync(OtherOwnerId, SubscriptionStatus.Active);
 
         if (Directory.Exists(PhotoStorageDirectory))
         {
@@ -658,6 +664,72 @@ public sealed class PostgresApiFixture : IAsyncLifetime
         await using var scope = _factory!.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         db.BankRows.AddRange(rows);
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// Upserts a <see cref="UserSubscription"/> row for <paramref name="userId"/>
+    /// directly in the database so tests can arrange Free, Pro, PastDue, or
+    /// Canceled states without going through Stripe.
+    /// </summary>
+    public async Task SetUserSubscriptionAsync(
+        string userId,
+        SubscriptionStatus status,
+        string? stripeCustomerId = null,
+        string? stripeSubscriptionId = null,
+        DateTime? currentPeriodEnd = null,
+        bool cancelAtPeriodEnd = false)
+    {
+        await using var scope = _factory!.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var now = Clock.GetUtcNow().UtcDateTime;
+        var resolvedPeriodEnd = currentPeriodEnd is { } explicitEnd
+            ? UtcDateTime.Normalize(explicitEnd)
+            : status == SubscriptionStatus.None
+                ? (DateTime?)null
+                : now.AddMonths(1);
+
+        var existing = await db.UserSubscriptions
+            .SingleOrDefaultAsync(s => s.UserId == userId);
+
+        if (existing is null)
+        {
+            db.UserSubscriptions.Add(new UserSubscription
+            {
+                UserId = userId,
+                StripeCustomerId = stripeCustomerId,
+                StripeSubscriptionId = stripeSubscriptionId,
+                Status = status,
+                CurrentPeriodStart = status == SubscriptionStatus.None ? null : now,
+                CurrentPeriodEnd = resolvedPeriodEnd,
+                CancelAtPeriodEnd = cancelAtPeriodEnd,
+                UpdatedAt = now,
+            });
+        }
+        else
+        {
+            if (stripeCustomerId is not null)
+            {
+                existing.StripeCustomerId = stripeCustomerId;
+            }
+
+            if (stripeSubscriptionId is not null)
+            {
+                existing.StripeSubscriptionId = stripeSubscriptionId;
+            }
+
+            existing.Status = status;
+            existing.CurrentPeriodStart ??= status == SubscriptionStatus.None ? null : now;
+            if (currentPeriodEnd is not null || status == SubscriptionStatus.None || existing.CurrentPeriodEnd is null)
+            {
+                existing.CurrentPeriodEnd = resolvedPeriodEnd;
+            }
+
+            existing.CancelAtPeriodEnd = cancelAtPeriodEnd;
+            existing.UpdatedAt = now;
+        }
+
         await db.SaveChangesAsync();
     }
 }

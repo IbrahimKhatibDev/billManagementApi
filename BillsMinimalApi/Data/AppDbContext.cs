@@ -48,6 +48,12 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
     public DbSet<BankRow> BankRows => Set<BankRow>();
 
+    public DbSet<UserSubscription> UserSubscriptions => Set<UserSubscription>();
+
+    public DbSet<ProcessedStripeEvent> ProcessedStripeEvents => Set<ProcessedStripeEvent>();
+
+    public DbSet<ReceiptScanUsage> ReceiptScanUsages => Set<ReceiptScanUsage>();
+
     // Last line of defence for the Npgsql "timestamp with time zone" rule — see
     // UtcDateTime for what the rule is and why Unspecified is re-stamped rather
     // than converted. The mappers normalise on the way in, so by the time an
@@ -391,6 +397,17 @@ public class AppDbContext : IdentityDbContext<AppUser>
             .HasForeignKey(p => p.SpaceId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        photo.Property(p => p.UploadedByUserId)
+            .HasMaxLength(450);
+
+        photo.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(p => p.UploadedByUserId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        photo.HasIndex(p => new { p.UploadedByUserId, p.SpaceId })
+            .HasDatabaseName("IX_ReceiptPhotos_UploadedByUserId_SpaceId");
+
         // No navigation here either, and that is the point of the separate
         // entity: there is no Expense.Photos for an Include to drag extra
         // columns through. Deleting an expense deletes its photos at the
@@ -629,6 +646,99 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
         // The same fail-closed space rule as Bills — see the comment there.
         settlement.HasQueryFilter(s => s.SpaceId == _currentSpace.Id);
+
+        var subscription = modelBuilder.Entity<UserSubscription>();
+
+        subscription.HasKey(s => s.UserId);
+
+        subscription.Property(s => s.UserId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        subscription.HasOne<AppUser>()
+            .WithOne()
+            .HasForeignKey<UserSubscription>(s => s.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        subscription.Property(s => s.StripeCustomerId)
+            .HasMaxLength(255);
+
+        subscription.HasIndex(s => s.StripeCustomerId)
+            .IsUnique()
+            .HasFilter("\"StripeCustomerId\" IS NOT NULL")
+            .HasDatabaseName("IX_UserSubscriptions_StripeCustomerId");
+
+        subscription.Property(s => s.StripeSubscriptionId)
+            .HasMaxLength(255);
+
+        subscription.HasIndex(s => s.StripeSubscriptionId)
+            .IsUnique()
+            .HasFilter("\"StripeSubscriptionId\" IS NOT NULL")
+            .HasDatabaseName("IX_UserSubscriptions_StripeSubscriptionId");
+
+        subscription.Property(s => s.StripePriceId)
+            .HasMaxLength(255);
+
+        subscription.Property(s => s.Status)
+            .IsRequired()
+            .HasConversion<string>()
+            .HasMaxLength(32)
+            .HasDefaultValue(SubscriptionStatus.None);
+
+        subscription.Property(s => s.CancelAtPeriodEnd)
+            .IsRequired()
+            .HasDefaultValue(false);
+
+        subscription.Property(s => s.CurrentPeriodStart).HasConversion(NullableUtcConverter);
+        subscription.Property(s => s.CurrentPeriodEnd).HasConversion(NullableUtcConverter);
+        subscription.Property(s => s.LastStripeEventCreated).HasConversion(NullableUtcConverter);
+        subscription.Property(s => s.UpdatedAt)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        var stripeEvent = modelBuilder.Entity<ProcessedStripeEvent>();
+
+        stripeEvent.HasKey(e => e.EventId);
+
+        stripeEvent.Property(e => e.EventId)
+            .IsRequired()
+            .HasMaxLength(255);
+
+        stripeEvent.Property(e => e.EventType)
+            .IsRequired()
+            .HasMaxLength(100);
+
+        stripeEvent.Property(e => e.ProcessedAt)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        var scanUsage = modelBuilder.Entity<ReceiptScanUsage>();
+
+        scanUsage.HasKey(u => new { u.UserId, u.YearMonth });
+
+        scanUsage.Property(u => u.UserId)
+            .IsRequired()
+            .HasMaxLength(450);
+
+        scanUsage.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(u => u.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        scanUsage.Property(u => u.YearMonth)
+            .IsRequired()
+            .HasMaxLength(7)
+            .IsFixedLength();
+
+        scanUsage.Property(u => u.ScanCount)
+            .IsRequired();
+
+        scanUsage.Property(u => u.UpdatedAt)
+            .IsRequired()
+            .HasConversion(UtcConverter);
+
+        scanUsage.ToTable(table =>
+            table.HasCheckConstraint("CK_ReceiptScanUsages_ScanCount", "\"ScanCount\" >= 0"));
     }
 
     // Every endpoint calls SaveChangesAsync, so overriding only the synchronous

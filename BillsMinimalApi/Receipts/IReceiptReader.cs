@@ -21,6 +21,13 @@ public sealed record ReceiptReaderResult(
     long? CachedInputTokens = null,
     bool Escalated = false)
 {
+    /// <summary>
+    /// Whether this read produced a model reading that counts against the
+    /// caller's monthly scan quota. Provider errors, timeouts, and
+    /// unconfigured readers leave <see cref="Reading"/> null and are not billed.
+    /// </summary>
+    public bool IsBillable => Reading is not null;
+
     public static ReceiptReaderResult Read(
         RawReceiptReading reading,
         string? model = null,
@@ -48,6 +55,13 @@ public sealed record ReceiptReaderResult(
 public interface IReceiptReader
 {
     /// <summary>
+    /// Whether this reader has a configured AI provider backing it.
+    /// <see cref="UnconfiguredReceiptReader"/> returns <c>false</c> so scans
+    /// never reserve or consume quota when no API key is configured.
+    /// </summary>
+    bool IsConfigured => true;
+
+    /// <summary>
     /// Reads <paramref name="images"/> — one receipt, in order — and returns
     /// what was read or why nothing was. Failing is an answer, not an
     /// exception: a refusal, a timeout and an API error all come back as
@@ -63,6 +77,8 @@ public interface IReceiptReader
 /// </summary>
 public sealed class UnconfiguredReceiptReader : IReceiptReader
 {
+    public bool IsConfigured => false;
+
     public Task<ReceiptReaderResult> ReadAsync(
         IReadOnlyList<ReceiptImage> images,
         CancellationToken cancellationToken) =>

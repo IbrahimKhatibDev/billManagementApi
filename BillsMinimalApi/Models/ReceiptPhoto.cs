@@ -19,6 +19,12 @@ public class ReceiptPhoto : ISpaceRecord
     /// <see cref="Expense.SpaceId"/> is.</summary>
     public long SpaceId { get; set; }
 
+    /// <summary>
+    /// The <see cref="AppUser"/> who uploaded this photo, or null for
+    /// pre-subscription shared-space rows or deleted accounts.
+    /// </summary>
+    public string? UploadedByUserId { get; set; }
+
     /// <summary>1 to 4: the order the photos were taken in, top of the receipt
     /// first. Unique within the expense.</summary>
     public int Position { get; set; }
