@@ -1,4 +1,5 @@
 using BillsMinimalApi.Auth;
+using BillsMinimalApi.Billing;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
@@ -22,6 +23,7 @@ public static class InviteEndpoints
             long id,
             AppDbContext db,
             ICurrentUser currentUser,
+            EntitlementService entitlements,
             TimeProvider time,
             ILoggerFactory loggers,
             CancellationToken cancellationToken) =>
@@ -41,7 +43,7 @@ public static class InviteEndpoints
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
                 // Serialise per-space invite creation so concurrent requests cannot
-                // slip past the 20-active-invites cap.
+                // slip past the 20-active-invites or member caps.
                 await db.Database.ExecuteSqlAsync(
                     $"SELECT pg_advisory_xact_lock(hashtext({lockKey}))",
                     ct);
@@ -52,6 +54,26 @@ public static class InviteEndpoints
 
                 if (space.IsPersonal)
                     return (Result: Results.BadRequest(SpaceMessages.PersonalReadOnly), CreatedId: (long?)null);
+
+                var currentMemberCount = await db.SpaceMembers
+                    .AsNoTracking()
+                    .CountAsync(m => m.SpaceId == id, ct);
+
+                var maxMembers = await entitlements.GetSpaceMemberCapAsync(id, candidateUserId: null, ct);
+                if (currentMemberCount >= maxMembers)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return (
+                        Result: QuotaResults.Exceeded(
+                            QuotaErrorCodes.SpaceMemberLimit,
+                            maxMembers == PlanLimits.FreeMaxMembersPerSharedSpace
+                                ? $"This shared space is at the {maxMembers}-member Free limit. Upgrade to Pro to invite up to {PlanLimits.ProMaxMembersPerSharedSpace} members."
+                                : $"This shared space already has the maximum of {maxMembers} members.",
+                            upgradeAvailable: maxMembers == PlanLimits.FreeMaxMembersPerSharedSpace,
+                            limit: maxMembers,
+                            used: currentMemberCount),
+                        CreatedId: (long?)null);
+                }
 
                 var activeCount = await db.SpaceInvites.CountAsync(
                     i => i.SpaceId == id
@@ -232,6 +254,7 @@ public static class InviteEndpoints
             string token,
             AppDbContext db,
             ICurrentUser currentUser,
+            EntitlementService entitlements,
             TimeProvider time,
             ILoggerFactory loggers,
             CancellationToken cancellationToken) =>
@@ -298,6 +321,49 @@ public static class InviteEndpoints
                     await transaction.CommitAsync(ct);
                     return (
                         Result: Results.Ok(new JoinSpaceResult(invite.SpaceId, invite.SpaceName, AlreadyMember: true)),
+                        JoinedSpaceId: (long?)null,
+                        InviteId: (long?)null);
+                }
+
+                // Lock order strictly follows space:{spaceId} -> user-quota:{userId} to prevent deadlocks.
+                await entitlements.LockUserQuotaAsync(userId, ct);
+
+                var currentMemberCount = await db.SpaceMembers
+                    .AsNoTracking()
+                    .CountAsync(m => m.SpaceId == invite.SpaceId, ct);
+
+                var maxMembers = await entitlements.GetSpaceMemberCapAsync(invite.SpaceId, candidateUserId: userId, ct);
+                if (currentMemberCount >= maxMembers)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return (
+                        Result: QuotaResults.Exceeded(
+                            QuotaErrorCodes.SpaceMemberLimit,
+                            maxMembers == PlanLimits.FreeMaxMembersPerSharedSpace
+                                ? $"This shared space is at the {maxMembers}-member Free limit. Upgrade to Pro to unlock up to {PlanLimits.ProMaxMembersPerSharedSpace} members."
+                                : $"This shared space already has the maximum of {maxMembers} members.",
+                            upgradeAvailable: maxMembers == PlanLimits.FreeMaxMembersPerSharedSpace,
+                            limit: maxMembers,
+                            used: currentMemberCount),
+                        JoinedSpaceId: (long?)null,
+                        InviteId: (long?)null);
+                }
+
+                var joinerPlan = await entitlements.GetEffectivePlanAsync(userId, ct);
+                var joinerLimits = PlanLimits.For(joinerPlan);
+                var joinerSharedSpaces = await entitlements.GetSharedSpacesCountAsync(userId, ct);
+                if (joinerSharedSpaces >= joinerLimits.MaxSharedSpaces)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return (
+                        Result: QuotaResults.Exceeded(
+                            QuotaErrorCodes.SharedSpaceLimit,
+                            joinerPlan == PlanTier.Free
+                                ? $"Free accounts can belong to {joinerLimits.MaxSharedSpaces} shared space. Leave your existing shared space or upgrade to Pro for up to {PlanLimits.ProMaxSharedSpaces}."
+                                : $"You've reached the limit of {joinerLimits.MaxSharedSpaces} shared spaces.",
+                            upgradeAvailable: joinerPlan == PlanTier.Free,
+                            limit: joinerLimits.MaxSharedSpaces,
+                            used: joinerSharedSpaces),
                         JoinedSpaceId: (long?)null,
                         InviteId: (long?)null);
                 }

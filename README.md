@@ -71,13 +71,14 @@ with the same type the server parses it into.
 
 ## The UI
 
-The Blazor app: four pages behind a sidebar that collapses to an icon rail
-with a space switcher — and, in front of all four, a sign-in page. Every page's
+The Blazor app: five pages behind a sidebar that collapses to an icon rail
+with a space switcher — and, in front of all five, a sign-in page. Every page's
 header carries a Refresh button and a Light/Dark switch. The Overview and Reports
 print the date they are reasoning from underneath the title, because every
 figure on those two pages is cut from it; the Bills list has no such date to
 print, so it says what the grouping is instead. Reports carries one control more
-than the other three, an Export CSV link.
+than the other pages, an Export CSV link (gated to **Pro** accounts, redirecting
+Free users to `/billing?upgrade=csv_export`).
 
 | Page | Route | What it does |
 |---|---|---|
@@ -85,7 +86,8 @@ than the other three, an Export CSV link.
 | Overview | `/` | What you owe, said in a sentence; how late it is; a cash-flow timeline; and the late bills in a list you can clear from |
 | Bills | `/bills` | Every bill, grouped by when it falls due, edited in place |
 | Spending | `/spending` | Everything spent, a month at a time: what it came to, what is still pending on credit, where it went by category, and every purchase with its items — searchable by store or item across every month |
-| Reports | `/reports` | Headline figures, paid rate by month, and who you owe — all scoped to a date preset, and exportable as CSV |
+| Reports | `/reports` | Headline figures, paid rate by month, and who you owe — all scoped to a date preset, and exportable as CSV on Pro |
+| Billing | `/billing` | Current plan (**Free** / **Pro**), live monthly usage meters, Free vs Pro comparison, Stripe Checkout upgrade, and Customer Portal |
 
 ### Sign in
 
@@ -228,11 +230,13 @@ switcher, the figures and the category ranking are hidden.
 
 ![The reports page: four headline figures, the typical bill, paid rate by month, and a ranked payee breakdown](docs/screenshots/reports.png)
 
-Reports also exports the current range as CSV. The download is served by the
+Reports also exports the current range as CSV for **Pro** accounts (Free accounts
+see **Export CSV · Pro** linking to `/billing?upgrade=csv_export`). The download is served by the
 Blazor app itself at `/reports/bills.csv?range=<slug>` (plus `&spaceId=<id>`
-when a space is selected), which re-applies the same window the page is showing,
-so an export can never cover a different set of bills than what you were looking
-at.
+when a space is selected), which hits `GET /restapi/BillDtos/export` with the same
+window the page is showing (and redirects Free users to `/billing?upgrade=csv_export`
+on `402`), so an export can never cover a different set of bills than what you
+were looking at.
 
 There is no charting library or npm anywhere in the Blazor UI. The charts are
 hand-rolled inline SVG whose geometry is computed in `BillsMinimalApi.Contracts`
@@ -279,6 +283,36 @@ spaces; once paid in a shared space, only the person who paid can move an item
 out. Bank accounts and CSV imports stay personal, while reading a statement
 still matches unpaid bills and caller-paid expenses across every space you
 belong to.
+
+### Plans & billing
+
+Every account starts on the **Free** plan and can subscribe to **Pro** via
+Stripe Hosted Checkout from `/billing` (with self-serve cancellation, payment
+method updates, and billing history in the Stripe Customer Portal):
+
+| Capability | Free | Pro |
+|---|---|---|
+| Bills, repeating bills, manual expenses | Unlimited | Unlimited |
+| Receipt scans (AI vision read, UTC calendar month) | 5 / month | 150 / month |
+| Receipt photo storage (across spaces you belong to) | 50 MB | 2 GB |
+| Shared spaces (beyond Personal) | 1 | Up to 5 |
+| Members per shared space | Up to 2 | Up to 10 (if any current member or joiner is Pro) |
+| Bank accounts (CSV import) | 1 | Unlimited |
+| Reports CSV export | Not included | Included |
+
+Exceeding a plan limit returns `402 Payment Required` with structured quota
+details (`QuotaResults.Exceeded`) that the Blazor sheets and pages
+(`ReceiptScanSheet`, `ExpenseForm` / `Spending`, `SpaceSwitcher`,
+`ManageSpaceSheet`, `/join/{token}`, `ImportSheet`, and `Reports`) surface
+inline alongside a direct **Upgrade to Pro** link to `/billing`. Unconfigured
+or upstream-failed receipt scans do not count against the monthly scan limit,
+and downgrading never deletes existing data — existing rows, spaces, photos, and
+bank accounts stay viewable and deletable while new over-limit creation is blocked.
+
+The public `demo@billsapp.dev` account stays on **Free** with checkout, portal,
+and session-sync endpoints returning `403` so visitors cannot attach a real
+payment method or consume 150 AI scans/month on the shared demo account;
+register a new account to test upgrading.
 
 ### On a phone
 
@@ -338,6 +372,20 @@ another S3-compatible bucket) instead, set `PhotoStorage__Provider=R2`,
 `R2_SECRET_ACCESS_KEY` in your shell before running `docker compose up --build`
 (credentials come from environment variables only, never `appsettings.json` or
 `docker-compose.yml`).
+
+Subscription billing uses **Stripe Checkout** and **Stripe Customer Portal**.
+When `STRIPE_SECRET_KEY` is unset, the API runs with an unconfigured billing
+gateway (`503` on checkout/portal/webhook calls) while `/billing` usage tracking
+and all six Free/Pro quota gates still operate locally. To enable live Stripe
+checkout and webhooks, export these environment variables in your shell before
+`docker compose up --build` (secrets come from the environment only, never
+`appsettings.json` or `docker-compose.yml`):
+
+- `STRIPE_SECRET_KEY` — Stripe secret key (`sk_test_...` / `sk_live_...`)
+- `STRIPE_WEBHOOK_SECRET` — Stripe webhook signing secret (`whsec_...`) for `POST /webhooks/stripe`
+- `Billing__ProMonthlyPriceId` — recurring monthly Stripe Price ID (`price_...`; `docker-compose.yml` also reads `BILLING_PRO_PRICE_ID`)
+- `Billing__AppBaseUrl` — server-controlled origin for Checkout/Portal redirects (defaults to `http://localhost:5254`; HTTPS required outside Development; `docker-compose.yml` also reads `BILLING_APP_BASE_URL`)
+- `Billing__ProMonthlyPriceLabel` — optional display price label shown on `/billing`, e.g. `"$5/month"` (`docker-compose.yml` also reads `BILLING_PRO_PRICE_LABEL`)
 
 The bills endpoints answer **401** without a token, so
 <http://localhost:5131/restapi/BillDtos> is no longer something to open in a
@@ -404,9 +452,9 @@ alternative is an app that signs tokens with a secret nobody chose.
 dotnet test BillsMinimalApi/BillsMinimalApi.sln
 ```
 
-1,329 tests in two projects, split by what they need to run:
+1,412 tests in two projects, split by what they need to run:
 
-**472 integration tests** covering the full API surface — CRUD, optimistic
+**502 integration tests** covering the full API surface — CRUD, optimistic
 concurrency, validation, UTC round-tripping, the paged list endpoint's paging,
 filtering, searching and sorting, the bulk paid endpoint, the text parser, the
 report aggregates, the expense routes, receipt photos in object storage (upload
@@ -421,14 +469,18 @@ balances and fewest-payments settle-up suggestions, recording and deleting
 settlements, the leave-space `$0.00` balance guard and departure cleanup,
 departed-member `409` financial locks, bank accounts and importing a
 bank file — reading, sorting (including cross-space matches), joining, paying
-bills, refunds, overlaps and two imports at once — the health probes, the
+bills, refunds, overlaps and two imports at once — subscriptions and quotas
+(`GET /restapi/billing`, Hosted Checkout, Customer Portal, synchronous checkout
+return sync, demo `403` isolation, Stripe webhook signature/512 KB size guards,
+idempotency and out-of-order protection, and all six Free/Pro `402` enforcement
+gates plus downgrade behavior), the health probes, the
 correlation-ID header, CORS, the rate limiter and the account lockout, and the
 auth rules: registration, login and `/auth/me` display names, 401 without a token,
 and one user getting **404** rather than 403 on another user's or non-member
 space's bill or expense for GET, PUT and DELETE alike. 403 would confirm the row
 or space exists, which is a thing user B should not be able to learn.
 
-**857 unit tests** over the arithmetic underneath it: the report date presets,
+**910 unit tests** over the arithmetic underneath it: the report date presets,
 the reports page's derived figures, the query-string writer, the UTC
 normalisation rule, the natural-language bill parser, the spending categories,
 the decision that turns a bill into spending, the month windows, the category
@@ -436,7 +488,9 @@ ranking, the demo purchases, what turns a model's reading of a receipt into some
 the sample exports of five banks — the rules that sort their rows (including
 cross-space labels), space contracts and display-name normalization, invite
 token hashing, invite-path log redaction, integer-cent split division, net
-balance computation, greedy fewest-payments settlement planning, and the geometry behind every chart — bar heights,
+balance computation, greedy fewest-payments settlement planning, plan limit and
+`EffectivePlan` rules, Stripe billing startup validation, webhook status mapping,
+and the geometry behind every chart — bar heights,
 the timeline's "now" marker, which month labels survive a crowded axis. These
 are the parts an integration test cannot see, and the parts that fail silently:
 a bar drawn past its baseline looks like a rendering quirk rather than a bug.

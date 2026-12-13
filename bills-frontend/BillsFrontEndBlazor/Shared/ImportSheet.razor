@@ -25,7 +25,11 @@
 
             <div class="modal-body">
 
-                @if (_error is not null)
+                @if (_quotaError is not null)
+                {
+                    <QuotaNotice Quota="@_quotaError" Class="mb-3" />
+                }
+                else if (_error is not null)
                 {
                     <div class="alert alert-danger" role="alert">
                         <p class="mb-0">@_error</p>
@@ -448,6 +452,7 @@
     /// <summary>A column, date order or sign choice came in while a read ran.</summary>
     private bool _readQueued;
     private string? _error;
+    private QuotaError? _quotaError;
     private bool _canReadAgain;
 
     private BankAccountDto? Chosen => _addingAccount ? null : _accounts.FirstOrDefault(a => a.Id == _accountId);
@@ -537,6 +542,7 @@
         // LoadAccountsAsync keeps the error it finds; this one is the failure
         // being retried, and must not outlive a success.
         _error = null;
+        _quotaError = null;
         _loadingAccounts = true;
 
         try
@@ -554,6 +560,7 @@
     private async Task LoadAccountsAsync()
     {
         var error = _error;
+        var quota = _quotaError;
         var result = await CallAsync(ct => Imports.GetAccountsAsync(ct));
 
         if (result is null)
@@ -563,12 +570,13 @@
 
         if (result.Value is not { } accounts)
         {
-            _error = result.ToMessage();
+            SetFailure(result);
             return;
         }
 
         // A reload after a refusal keeps the refusal's sentence on screen.
         _error = error;
+        _quotaError = quota;
         _accounts = accounts;
 
         if (_accounts.All(a => a.Id != _accountId))
@@ -594,6 +602,7 @@
 
         _busy = true;
         _error = null;
+        _quotaError = null;
         _canReadAgain = false;
 
         try
@@ -620,6 +629,7 @@
 
         CloseMenu();
         _error = null;
+        _quotaError = null;
 
         if (value == NewValue)
         {
@@ -646,6 +656,7 @@
         if (name.Length is 0 or > ImportLimits.MaxNameLength)
         {
             _error = ImportMessages.BadName;
+            _quotaError = null;
             return;
         }
 
@@ -658,7 +669,7 @@
 
         if (result.Value is not { } created)
         {
-            _error = result.ToMessage();
+            SetFailure(result);
             return;
         }
 
@@ -719,6 +730,7 @@
         if (name.Length is 0 or > ImportLimits.MaxNameLength)
         {
             _error = ImportMessages.BadName;
+            _quotaError = null;
             return;
         }
 
@@ -732,7 +744,7 @@
 
         if (result.Value is not { } saved)
         {
-            _error = result.ToMessage();
+            SetFailure(result);
 
             // A name you already use keeps the form open to change it. Any
             // other refusal means the list is out of date: it is read again.
@@ -771,7 +783,7 @@
         // Not found is gone all the same.
         if (!result.Success && result.Status != HttpStatusCode.NotFound)
         {
-            _error = result.ToMessage();
+            SetFailure(result);
             return;
         }
 
@@ -803,6 +815,7 @@
 
         _busy = true;
         _error = null;
+        _quotaError = null;
 
         try
         {
@@ -862,7 +875,7 @@
 
         if (result.Value is not { } reading)
         {
-            _error = result.ToMessage();
+            SetFailure(result);
             return;
         }
 
@@ -1013,12 +1026,26 @@
         if (result.Value is not { } outcome)
         {
             // The sheet stays open with everything as you set it.
-            _error = result.ToMessage();
+            SetFailure(result);
             _canReadAgain = result.Status == HttpStatusCode.Conflict;
             return;
         }
 
         await OnImported.InvokeAsync(outcome);
+    }
+
+    private void SetFailure<T>(ImportResult<T> result)
+    {
+        if (result.Quota is { } quota)
+        {
+            _quotaError = quota;
+            _error = null;
+        }
+        else
+        {
+            _quotaError = null;
+            _error = result.ToMessage();
+        }
     }
 
     public void Dispose()

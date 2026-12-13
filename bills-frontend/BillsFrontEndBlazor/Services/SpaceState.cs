@@ -257,6 +257,36 @@ namespace BillsFrontEndBlazor.Services
         private static SpaceDto? FindPersonalOrFirst(IReadOnlyList<SpaceDto> spaces) =>
             spaces.FirstOrDefault(s => s.IsPersonal) ?? spaces.FirstOrDefault();
 
+        /// <summary>
+        /// Re-fetches <c>GET /auth/me</c> (for example after completing Stripe
+        /// Checkout) so <see cref="Me"/> reflects the latest effective plan, and
+        /// notifies shell subscribers via <see cref="OnChanged"/>.
+        /// </summary>
+        public async Task RefreshMeAsync(CancellationToken ct = default)
+        {
+            var stateChanged = false;
+
+            await _gate.WaitAsync(ct);
+            try
+            {
+                var meResult = await _service.GetMeAsync(ct);
+                if (meResult.Success && meResult.Value is not null)
+                {
+                    Me = meResult.Value;
+                    stateChanged = true;
+                }
+            }
+            finally
+            {
+                _gate.Release();
+            }
+
+            if (stateChanged)
+            {
+                NotifyChanged();
+            }
+        }
+
         private static async Task<long?> ReadRememberedAsync(IJSRuntime js)
         {
             try

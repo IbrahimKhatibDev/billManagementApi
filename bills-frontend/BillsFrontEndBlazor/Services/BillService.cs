@@ -125,6 +125,21 @@ namespace BillsFrontEndBlazor.Services
         public bool IsCapped => Bills.Count < TotalCount;
     }
 
+    /// <summary>
+    /// Outcome of <c>GET /restapi/BillDtos/export</c>, distinguishing a Pro
+    /// plan gate (<c>402 Payment Required</c>) from success and connectivity or
+    /// authorization failures.
+    /// </summary>
+    public sealed record BillExportResult(
+        bool Success,
+        List<Bill>? Bills,
+        HttpStatusCode? Status,
+        QuotaError? Quota = null,
+        string? Message = null)
+    {
+        public bool IsPaymentRequired => Status == HttpStatusCode.PaymentRequired;
+    }
+
     public class BillService
     {
         private readonly HttpClient _http;
@@ -287,59 +302,53 @@ namespace BillsFrontEndBlazor.Services
         }
 
         /// <summary>
-        /// Every bill in a due-date window, oldest due first, walked a page at a
-        /// time.
-        /// <para>
-        /// Only the CSV export needs this: a download is meant to be the whole
-        /// range, and paging it would produce a file that quietly stopped after
-        /// ten rows. It still goes through the paged endpoint rather than around
-        /// it, so the export sees exactly what the list would — and the page size
-        /// is the API's own maximum, which is the largest the server will agree
-        /// to serve.
-        /// </para>
+        /// Every bill in a due-date window from the Pro-only <c>/export</c>
+        /// endpoint, distinguishing <c>402 Payment Required</c> from success
+        /// and connectivity or authorization failures.
         /// </summary>
-        public Task<List<Bill>> GetAllInRangeAsync(
+        public async Task<BillExportResult> GetExportInRangeAsync(
             DateTime? from,
             DateTime? to,
-            CancellationToken ct = default) =>
-            GetAllInRangeAsync(from, to, spaceId: null, ct);
-
-        /// <summary>
-        /// Overload for out-of-circuit callers (the <c>/reports/bills.csv</c>
-        /// proxy endpoint) that receive an explicit <paramref name="spaceId"/>
-        /// query parameter instead of reading a Blazor circuit's
-        /// <see cref="SpaceState"/>.
-        /// </summary>
-        public async Task<List<Bill>> GetAllInRangeAsync(
-            DateTime? from,
-            DateTime? to,
-            long? spaceId,
+            long? spaceId = null,
             CancellationToken ct = default)
         {
-            var all = new List<Bill>();
-            var page = 1;
+            await AuthorizeAsync();
 
-            while (true)
+            try
             {
-                var query = new BillQuery(
-                    Page: page,
-                    PageSize: BillQuery.MaxPageSize,
-                    Search: null,
-                    Status: BillStatus.All,
-                    Sort: BillSort.DueDate,
-                    Descending: false,
-                    From: from,
-                    To: to);
+                var url = $"{Route}/export{SummaryQuery(from, to)}";
+                using var request = CreateRequest(HttpMethod.Get, url, spaceId);
+                using var response = await _http.SendAsync(request, ct);
 
-                var result = await GetBillsAsync(query, spaceId, ct);
-                all.AddRange(result.Items);
-
-                if (!result.HasNext)
+                if (response.StatusCode == HttpStatusCode.PaymentRequired)
                 {
-                    return all;
+                    var quota = await QuotaError.TryReadAsync(response, ct);
+                    return new BillExportResult(false, null, response.StatusCode, quota, quota?.Message);
                 }
 
-                page = result.Page + 1;
+                if (!response.IsSuccessStatusCode)
+                {
+                    var message = await ReadMessageAsync(response, ct);
+                    return new BillExportResult(false, null, response.StatusCode, null, message);
+                }
+
+                try
+                {
+                    var rows = await response.Content.ReadFromJsonAsync<List<Bill>>(ct) ?? new List<Bill>();
+                    return new BillExportResult(true, rows, response.StatusCode);
+                }
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    return new BillExportResult(false, null, response.StatusCode, null, "Could not read export response.");
+                }
+            }
+            catch (HttpRequestException ex)
+            {
+                return new BillExportResult(false, null, ex.StatusCode);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return new BillExportResult(false, null, null);
             }
         }
 
@@ -348,10 +357,9 @@ namespace BillsFrontEndBlazor.Services
         /// <paramref name="cap"/> rows are in hand.
         /// <para>
         /// The Bills page groups by due window, and a due window spans the whole
-        /// book — so it can no longer ask for one page at a time. This is the
-        /// same walk <see cref="GetAllInRangeAsync"/> does for CSV export, with
-        /// two differences: it carries the page's own filter, search and sort
-        /// rather than fetching everything, and it stops.
+        /// book — so it can no longer ask for one page at a time. It walks pages
+        /// at <see cref="BillQuery.MaxPageSize"/> carrying the page's own filter,
+        /// search and sort, and stops once <paramref name="cap"/> rows are loaded.
         /// </para>
         /// <para>
         /// The cap is a real bound, not a formality. Without it a 20,000-row
@@ -408,12 +416,12 @@ namespace BillsFrontEndBlazor.Services
 
             if (from is { } start)
             {
-                parts.Add($"from={start:yyyy-MM-dd}");
+                parts.Add($"from={start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}");
             }
 
             if (to is { } end)
             {
-                parts.Add($"to={end:yyyy-MM-dd}");
+                parts.Add($"to={end.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}");
             }
 
             return parts.Count == 0 ? string.Empty : $"?{string.Join("&", parts)}";

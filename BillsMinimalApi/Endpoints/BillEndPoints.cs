@@ -1,4 +1,5 @@
 using BillsMinimalApi.Auth;
+using BillsMinimalApi.Billing;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
@@ -28,6 +29,50 @@ namespace BillsMinimalApi.Endpoints
 
         private static string? LookupName(Dictionary<string, string> names, string? userId) =>
             userId is { } uid && names.TryGetValue(uid, out var name) ? name : null;
+
+        private static async Task<List<BillDto>> MapBillDtosAsync(
+            AppDbContext db,
+            ICurrentSpace currentSpace,
+            List<Bill> rows,
+            CancellationToken cancellationToken)
+        {
+            if (rows.Count == 0)
+            {
+                return new List<BillDto>();
+            }
+
+            var payerNames = await db.DisplayNamesByIdAsync(
+                rows.Select(b => b.PaidByUserId).Concat(rows.Select(b => b.Series?.PaidByUserId)),
+                cancellationToken);
+
+            Dictionary<long, List<string>>? splitsByBill = null;
+            HashSet<string>? currentMemberIds = null;
+            if (!currentSpace.IsPersonal)
+            {
+                splitsByBill = await SplitRules.LoadBillSplitsAsync(
+                    db, rows.Select(b => b.Id).ToList(), cancellationToken);
+                currentMemberIds = await SplitRules.LoadMemberIdsAsync(
+                    db, currentSpace.Id, cancellationToken);
+            }
+
+            return rows.Select(b =>
+            {
+                var splits = splitsByBill is not null && splitsByBill.TryGetValue(b.Id, out var s)
+                    ? s
+                    : null;
+                var isLocked = !currentSpace.IsPersonal
+                    && b.Paid
+                    && currentMemberIds is not null
+                    && SplitRules.IsLockedByFormerMember(currentMemberIds, b.PaidByUserId, splits);
+
+                return BillMapper.ToDto(
+                    b,
+                    LookupName(payerNames, b.PaidByUserId),
+                    LookupName(payerNames, b.Series?.PaidByUserId),
+                    splits,
+                    isLocked);
+            }).ToList();
+        }
 
         public static void MapBillEndpoints(this IEndpointRouteBuilder app)
         {
@@ -87,43 +132,51 @@ namespace BillsMinimalApi.Endpoints
                     .Take(query.PageSize)
                     .ToListAsync(cancellationToken);
 
-                var payerNames = await db.DisplayNamesByIdAsync(
-                    rows.Select(b => b.PaidByUserId).Concat(rows.Select(b => b.Series?.PaidByUserId)),
-                    cancellationToken);
-
-                Dictionary<long, List<string>>? splitsByBill = null;
-                HashSet<string>? currentMemberIds = null;
-                if (!currentSpace.IsPersonal && rows.Count > 0)
-                {
-                    splitsByBill = await SplitRules.LoadBillSplitsAsync(
-                        db, rows.Select(b => b.Id).ToList(), cancellationToken);
-                    currentMemberIds = await SplitRules.LoadMemberIdsAsync(
-                        db, currentSpace.Id, cancellationToken);
-                }
+                var items = await MapBillDtosAsync(db, currentSpace, rows, cancellationToken);
 
                 return Results.Ok(new PagedResult<BillDto>
                 {
-                    Items = rows.Select(b =>
-                    {
-                        var splits = splitsByBill is not null && splitsByBill.TryGetValue(b.Id, out var s)
-                            ? s
-                            : null;
-                        var isLocked = !currentSpace.IsPersonal
-                            && b.Paid
-                            && currentMemberIds is not null
-                            && SplitRules.IsLockedByFormerMember(currentMemberIds, b.PaidByUserId, splits);
-
-                        return BillMapper.ToDto(
-                            b,
-                            LookupName(payerNames, b.PaidByUserId),
-                            LookupName(payerNames, b.Series?.PaidByUserId),
-                            splits,
-                            isLocked);
-                    }).ToList(),
+                    Items = items,
                     Page = currentPage,
                     PageSize = query.PageSize,
                     TotalCount = totalCount,
                 });
+            });
+
+            // EXPORT BILLS FOR REPORTS CSV (PRO-ONLY)
+            //
+            // Registered before /{id:long} for the same reason as /summary.
+            group.MapGet("/export", async (
+                AppDbContext db,
+                ICurrentUser currentUser,
+                ICurrentSpace currentSpace,
+                EntitlementService entitlements,
+                CancellationToken cancellationToken,
+                DateTime? from = null,
+                DateTime? to = null) =>
+            {
+                if (currentUser.Id is not { } userId)
+                    return Results.Unauthorized();
+
+                var plan = await entitlements.GetEffectivePlanAsync(userId, cancellationToken);
+                var limits = PlanLimits.For(plan);
+                if (!limits.CanExportCsv)
+                {
+                    return QuotaResults.Exceeded(
+                        QuotaErrorCodes.CsvExportProOnly,
+                        "Reports CSV export is included in Pro. Upgrade to Pro to export bills to CSV.",
+                        upgradeAvailable: plan == PlanTier.Free);
+                }
+
+                var rows = await db.Bills
+                    .AsNoTracking()
+                    .Include(b => b.Series)
+                    .ApplyWindow(from, to)
+                    .OrderBy(b => b.DueDate)
+                    .ThenBy(b => b.Id)
+                    .ToListAsync(cancellationToken);
+
+                return Results.Ok(await MapBillDtosAsync(db, currentSpace, rows, cancellationToken));
             });
 
             // GET THE REPORT

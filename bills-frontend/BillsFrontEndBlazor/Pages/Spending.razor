@@ -37,11 +37,22 @@
        them — the expense exists once, whatever happens. *@
     @foreach (var pending in VisiblePendingUploads)
     {
-        <div @key="pending" class="upload-notice" role="alert">
-            <Icon Name="warning" Size="18" />
+        <div @key="pending" class="upload-notice @(pending.Quota is not null ? "has-quota" : null)" role="alert">
+            <Icon Name="@(pending.Quota is { UpgradeAvailable: true } ? "sparkle" : "warning")" Size="18" />
             <span class="upload-text">
                 @pending.Merchant was saved, but its @(pending.Photos.Count == 1 ? "photo" : "photos") couldn't be stored.
+                @if (pending.Quota is { } quota)
+                {
+                    <span class="upload-quota-detail">@quota.Message</span>
+                }
             </span>
+            @if (pending.Quota is { UpgradeAvailable: true } upgradeQuota)
+            {
+                <a class="ghost quota-upgrade-link" href="@upgradeQuota.BillingHref">
+                    <Icon Name="sparkle" Size="16" Class="me-1" />
+                    Upgrade to Pro
+                </a>
+            }
             <button type="button" class="ghost" disabled="@_isRetryingUpload"
                     @onclick="@(() => RetryUploadAsync(pending))">
                 Try again
@@ -221,7 +232,9 @@
                  OnSave="@SaveFormAsync"
                  ScannedPhotos="@_formPhotos"
                  Reading="@_formReading"
-                 OnCancel="@CloseForm"
+                 QuotaError="@_formQuotaError"
+                 QuotaLead="@_formQuotaLead"
+                 OnCancel="@CancelForm"
                  OnDelete="@DeleteFormExpenseAsync"
                  OnDeletePhoto="@DeleteFormPhotoAsync" />
 }

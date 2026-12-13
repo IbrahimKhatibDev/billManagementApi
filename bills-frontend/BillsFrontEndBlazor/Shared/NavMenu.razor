@@ -46,6 +46,15 @@
             <i class="ph ph-chart-line-up"></i>
             <span class="nav-label">Reports</span>
         </NavLink>
+
+        <NavLink class="nav-link" href="billing" title="Billing" @onclick="HandleNavigate">
+            <i class="ph ph-credit-card"></i>
+            <span class="nav-label">Billing</span>
+            @if (SpaceState.Me?.Plan == PlanTier.Pro)
+            {
+                <span class="nav-pro-badge">Pro</span>
+            }
+        </NavLink>
     </nav>
 
     @* The mode tabs used to sit here as a single icon button. They are a pair of

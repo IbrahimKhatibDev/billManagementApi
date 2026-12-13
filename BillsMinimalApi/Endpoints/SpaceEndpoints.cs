@@ -1,4 +1,5 @@
 using BillsMinimalApi.Auth;
+using BillsMinimalApi.Billing;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
@@ -73,6 +74,7 @@ public static class SpaceEndpoints
             CreateSpaceRequest request,
             AppDbContext db,
             ICurrentUser currentUser,
+            EntitlementService entitlements,
             TimeProvider time,
             ILoggerFactory loggers,
             CancellationToken cancellationToken) =>
@@ -86,10 +88,31 @@ public static class SpaceEndpoints
             var now = time.GetUtcNow().UtcDateTime;
             var strategy = db.Database.CreateExecutionStrategy();
 
-            var space = await strategy.ExecuteAsync(async ct =>
+            var outcome = await strategy.ExecuteAsync(async ct =>
             {
                 db.ChangeTracker.Clear();
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                await entitlements.LockUserQuotaAsync(userId, ct);
+
+                var plan = await entitlements.GetEffectivePlanAsync(userId, ct);
+                var limits = PlanLimits.For(plan);
+                var sharedSpacesCount = await entitlements.GetSharedSpacesCountAsync(userId, ct);
+
+                if (sharedSpacesCount >= limits.MaxSharedSpaces)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return (
+                        Error: (IResult?)QuotaResults.Exceeded(
+                            QuotaErrorCodes.SharedSpaceLimit,
+                            plan == PlanTier.Free
+                                ? $"Free accounts can belong to {limits.MaxSharedSpaces} shared space. Upgrade to Pro for up to {PlanLimits.ProMaxSharedSpaces} shared spaces."
+                                : $"You've reached the limit of {limits.MaxSharedSpaces} shared spaces.",
+                            upgradeAvailable: plan == PlanTier.Free,
+                            limit: limits.MaxSharedSpaces,
+                            used: sharedSpacesCount),
+                        Space: (Space?)null);
+                }
 
                 var created = new Space
                 {
@@ -112,9 +135,13 @@ public static class SpaceEndpoints
                 await db.SaveChangesAsync(ct);
 
                 await transaction.CommitAsync(ct);
-                return created;
+                return (Error: (IResult?)null, Space: (Space?)created);
             }, cancellationToken);
 
+            if (outcome.Error is { } error)
+                return error;
+
+            var space = outcome.Space!;
             loggers.CreateLogger(LogCategory).LogInformation("Space created {SpaceId}", space.Id);
 
             var members = await LoadMembersAsync(db, space.Id, cancellationToken);

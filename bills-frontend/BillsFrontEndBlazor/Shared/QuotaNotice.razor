@@ -1,0 +1,48 @@
+@* Inline quota refusal alert rendered inside modals, sheets, and pages when an
+   API call answers 402 Payment Required. Uses existing design tokens and keeps
+   the Upgrade link at phone-friendly thumb height (>= 44px). *@
+@if (Quota is { } quota)
+{
+    <div class="quota-notice @(quota.UpgradeAvailable ? "is-upgrade" : "is-limit") @Class" role="alert">
+        <div class="quota-notice-body">
+            <Icon Name="@(quota.UpgradeAvailable ? "sparkle" : "warning-octagon")"
+                  Size="18"
+                  Class="quota-notice-icon" />
+            <div class="quota-notice-text">
+                @if (!string.IsNullOrWhiteSpace(Lead))
+                {
+                    <strong class="quota-notice-lead">@Lead</strong>
+                    <text> </text>
+                }
+                <span>@quota.Message</span>
+            </div>
+        </div>
+
+        @if (quota.UpgradeAvailable)
+        {
+            <a class="quota-upgrade" href="@quota.BillingHref" @onclick="HandleUpgradeClickAsync">
+                <Icon Name="sparkle" Size="15" Class="me-1" />
+                <span>Upgrade to Pro</span>
+            </a>
+        }
+    </div>
+}
+
+@code {
+    [Parameter]
+    public QuotaError? Quota { get; set; }
+
+    [Parameter]
+    public string? Lead { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public EventCallback OnUpgradeClick { get; set; }
+
+    private Task HandleUpgradeClickAsync() =>
+        OnUpgradeClick.HasDelegate
+            ? OnUpgradeClick.InvokeAsync()
+            : Task.CompletedTask;
+}

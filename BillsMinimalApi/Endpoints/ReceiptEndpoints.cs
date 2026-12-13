@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using BillsMinimalApi.Auth;
+using BillsMinimalApi.Billing;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Queries;
@@ -28,11 +30,16 @@ public static class ReceiptEndpoints
         app.MapPost(ReadRoute, async (
             IFormFileCollection files,
             IReceiptReader reader,
+            ICurrentUser currentUser,
+            EntitlementService entitlements,
             AppDbContext db,
             ILoggerFactory loggers,
             TimeProvider time,
             CancellationToken cancellationToken) =>
         {
+            if (currentUser.Id is not { } userId)
+                return Results.Unauthorized();
+
             var photos = files.GetFiles(ImageUploadRules.FieldName);
 
             if (ImageUploadRules.Check(photos) is { } problem)
@@ -47,21 +54,47 @@ public static class ReceiptEndpoints
                     await ImageUploadRules.ReadAsync(photo, cancellationToken)));
             }
 
+            string? reservedUsageMonth = null;
+            if (reader.IsConfigured)
+            {
+                reservedUsageMonth = entitlements.CurrentUsageMonth();
+                if (await entitlements.TryReserveReceiptScanAsync(userId, reservedUsageMonth, cancellationToken) is { } quotaExceeded)
+                {
+                    return quotaExceeded;
+                }
+            }
+
             var logger = loggers.CreateLogger("BillsMinimalApi.Receipts");
             var clock = Stopwatch.StartNew();
             ReceiptReaderResult result;
+            var shouldRefund = false;
 
             try
             {
                 result = await reader.ReadAsync(images, cancellationToken);
+                shouldRefund = !result.IsBillable;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                shouldRefund = true;
+                throw;
+            }
+            catch (Exception ex)
             {
                 // A reader is meant to return its failures. This is the net
                 // under one that does not, so that reading can never be a 500.
                 // The type only: an exception message could quote the receipt.
                 logger.LogWarning("Receipt reader threw {ExceptionType}", ex.GetType().Name);
                 result = ReceiptReaderResult.Failed(ReceiptReadings.CouldNotRead);
+                shouldRefund = true;
+            }
+            finally
+            {
+                if (shouldRefund && reservedUsageMonth is not null)
+                {
+                    // CancellationToken.None ensures client aborts during provider calls still refund.
+                    await entitlements.RefundReceiptScanAsync(userId, reservedUsageMonth, CancellationToken.None);
+                }
             }
 
             // The UTC date, which is never behind a Canadian local date, so "on or

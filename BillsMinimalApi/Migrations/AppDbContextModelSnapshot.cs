@@ -453,6 +453,25 @@ namespace BillsMinimalApi.Migrations
                     b.ToTable("PendingPhotoDeletions");
                 });
 
+            modelBuilder.Entity("BillsMinimalApi.Models.ProcessedStripeEvent", b =>
+                {
+                    b.Property<string>("EventId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("ProcessedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("EventId");
+
+                    b.ToTable("ProcessedStripeEvents");
+                });
+
             modelBuilder.Entity("BillsMinimalApi.Models.ReceiptPhoto", b =>
                 {
                     b.Property<long>("Id")
@@ -486,6 +505,10 @@ namespace BillsMinimalApi.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<string>("UploadedByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("SpaceId");
@@ -496,11 +519,39 @@ namespace BillsMinimalApi.Migrations
                     b.HasIndex("ExpenseId", "Position")
                         .IsUnique();
 
+                    b.HasIndex("UploadedByUserId", "SpaceId")
+                        .HasDatabaseName("IX_ReceiptPhotos_UploadedByUserId_SpaceId");
+
                     b.ToTable("ReceiptPhotos", t =>
                         {
                             t.HasCheckConstraint("CK_ReceiptPhotos_Position", "\"Position\" BETWEEN 1 AND 4");
 
                             t.HasCheckConstraint("CK_ReceiptPhotos_SizeBytes", "\"SizeBytes\" > 0");
+                        });
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.ReceiptScanUsage", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.Property<string>("YearMonth")
+                        .HasMaxLength(7)
+                        .HasColumnType("character(7)")
+                        .IsFixedLength();
+
+                    b.Property<int>("ScanCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UserId", "YearMonth");
+
+                    b.ToTable("ReceiptScanUsages", t =>
+                        {
+                            t.HasCheckConstraint("CK_ReceiptScanUsages_ScanCount", "\"ScanCount\" >= 0");
                         });
                 });
 
@@ -662,6 +713,63 @@ namespace BillsMinimalApi.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("SpaceMembers");
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.UserSubscription", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.Property<bool>("CancelAtPeriodEnd")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<DateTime?>("CurrentPeriodEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("CurrentPeriodStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastStripeEventCreated")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("None");
+
+                    b.Property<string>("StripeCustomerId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("StripePriceId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("StripeSubscriptionId")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UserId");
+
+                    b.HasIndex("StripeCustomerId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_UserSubscriptions_StripeCustomerId")
+                        .HasFilter("\"StripeCustomerId\" IS NOT NULL");
+
+                    b.HasIndex("StripeSubscriptionId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_UserSubscriptions_StripeSubscriptionId")
+                        .HasFilter("\"StripeSubscriptionId\" IS NOT NULL");
+
+                    b.ToTable("UserSubscriptions");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole", b =>
@@ -966,6 +1074,20 @@ namespace BillsMinimalApi.Migrations
                         .HasForeignKey("SpaceId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UploadedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.ReceiptScanUsage", b =>
+                {
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("BillsMinimalApi.Models.Settlement", b =>
@@ -1028,6 +1150,15 @@ namespace BillsMinimalApi.Migrations
                     b.HasOne("BillsMinimalApi.Models.AppUser", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BillsMinimalApi.Models.UserSubscription", b =>
+                {
+                    b.HasOne("BillsMinimalApi.Models.AppUser", null)
+                        .WithOne()
+                        .HasForeignKey("BillsMinimalApi.Models.UserSubscription", "UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
