@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using BillsMinimalApi.Auth;
+using BillsMinimalApi.Billing;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
@@ -166,6 +167,7 @@ public static class AuthEndpoints
         group.MapGet("/me", async (
             ICurrentUser currentUser,
             AppDbContext db,
+            EntitlementService entitlements,
             CancellationToken cancellationToken) =>
         {
             if (currentUser.Id is not { } userId)
@@ -173,13 +175,19 @@ public static class AuthEndpoints
                 return Results.Unauthorized();
             }
 
-            var me = await db.Users
+            var user = await db.Users
                 .AsNoTracking()
                 .Where(u => u.Id == userId)
-                .Select(u => new MeDto(u.Id, u.Email ?? string.Empty, u.DisplayName))
+                .Select(u => new { u.Id, Email = u.Email ?? string.Empty, u.DisplayName })
                 .SingleOrDefaultAsync(cancellationToken);
 
-            return me is null ? Results.Unauthorized() : Results.Ok(me);
+            if (user is null)
+            {
+                return Results.Unauthorized();
+            }
+
+            var plan = await entitlements.GetEffectivePlanAsync(userId, cancellationToken);
+            return Results.Ok(new MeDto(user.Id, user.Email, user.DisplayName, plan));
         });
 
         // UPDATE DISPLAY NAME
@@ -187,6 +195,7 @@ public static class AuthEndpoints
             UpdateMeRequest request,
             ICurrentUser currentUser,
             AppDbContext db,
+            EntitlementService entitlements,
             CancellationToken cancellationToken) =>
         {
             if (currentUser.Id is not { } userId)
@@ -209,7 +218,8 @@ public static class AuthEndpoints
             user.DisplayName = trimmed;
             await db.SaveChangesAsync(cancellationToken);
 
-            return Results.Ok(new MeDto(user.Id, user.Email ?? string.Empty, user.DisplayName));
+            var plan = await entitlements.GetEffectivePlanAsync(userId, cancellationToken);
+            return Results.Ok(new MeDto(user.Id, user.Email ?? string.Empty, user.DisplayName, plan));
         });
     }
 

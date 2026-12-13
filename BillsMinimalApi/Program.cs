@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using BillsMinimalApi.Auth;
+using BillsMinimalApi.Billing;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Endpoints;
 using BillsMinimalApi.Logging;
@@ -76,6 +77,9 @@ builder.Services.AddReceiptReading(builder.Configuration);
 // Where stored receipt photos live (local disk or R2/S3) and the outbox
 // worker that removes deleted objects. See PhotoStorageSetup.
 builder.Services.AddPhotoStorage(builder.Configuration, builder.Environment);
+
+// Subscription billing and plan quota enforcement. See BillingSetup.
+builder.Services.AddBilling(builder.Configuration, builder.Environment);
 
 // CORS for browser callers on another origin. The Blazor app in this repo is
 // not one of them — it is Blazor Server, so its HTTP calls originate inside the

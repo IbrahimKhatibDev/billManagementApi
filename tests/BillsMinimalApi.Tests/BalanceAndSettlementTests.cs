@@ -119,6 +119,7 @@ public sealed class BalanceAndSettlementTests(PostgresApiFixture fixture) : ApiT
         var (aliceClient, alice) = await RegisterFreshAsync("alice");
         var (bobClient, bob) = await RegisterFreshAsync("Bob");
         var (carolClient, carol) = await RegisterFreshAsync("Carol");
+        await Fixture.SetUserSubscriptionAsync(alice.Id, SubscriptionStatus.Active);
 
         var space = await CreateSharedSpaceAsync("Household", aliceClient, bobClient, carolClient);
         using var spaceAlice = Fixture.WithSpace(aliceClient, space.Id);
@@ -453,6 +454,7 @@ public sealed class BalanceAndSettlementTests(PostgresApiFixture fixture) : ApiT
         var (aliceClient, alice) = await RegisterFreshAsync("Alice");
         var (bobClient, bob) = await RegisterFreshAsync("Bob");
         var (carolClient, carol) = await RegisterFreshAsync("Carol");
+        await Fixture.SetUserSubscriptionAsync(alice.Id, SubscriptionStatus.Active);
 
         var space = await CreateSharedSpaceAsync("Co-op", aliceClient, bobClient, carolClient);
         using var spaceA = Fixture.WithSpace(aliceClient, space.Id);
@@ -599,6 +601,7 @@ public sealed class BalanceAndSettlementTests(PostgresApiFixture fixture) : ApiT
         var (aliceClient, alice) = await RegisterFreshAsync("Alice");
         var (bobClient, bob) = await RegisterFreshAsync("Bob");
         var (carolClient, carol) = await RegisterFreshAsync("Carol");
+        await Fixture.SetUserSubscriptionAsync(alice.Id, SubscriptionStatus.Active);
 
         var space = await CreateSharedSpaceAsync("Cottage", aliceClient, bobClient, carolClient);
         using var spaceA = Fixture.WithSpace(aliceClient, space.Id);
@@ -830,8 +833,10 @@ public sealed class BalanceAndSettlementTests(PostgresApiFixture fixture) : ApiT
 
         // 2. Concurrent opposite-direction Shared <-> Shared moves acquire locks in ascending
         //    spaceId order and complete cleanly without deadlocking.
-        var (ownerClient, _) = await RegisterFreshAsync("Mover");
-        var (partnerClient, _) = await RegisterFreshAsync("Partner");
+        var (ownerClient, owner) = await RegisterFreshAsync("Mover");
+        var (partnerClient, partner) = await RegisterFreshAsync("Partner");
+        await Fixture.SetUserSubscriptionAsync(owner.Id, SubscriptionStatus.Active);
+        await Fixture.SetUserSubscriptionAsync(partner.Id, SubscriptionStatus.Active);
         var spaceOne = await CreateSharedSpaceAsync("Alpha", ownerClient, partnerClient);
         var spaceTwo = await CreateSharedSpaceAsync("Beta", ownerClient, partnerClient);
         using var oneClient = Fixture.WithSpace(ownerClient, spaceOne.Id);

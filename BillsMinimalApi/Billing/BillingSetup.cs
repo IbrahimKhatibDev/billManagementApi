@@ -39,6 +39,7 @@ public static class BillingSetup
 
         services.TryAddSingleton(TimeProvider.System);
         services.AddScoped<BillingSyncService>();
+        services.AddScoped<EntitlementService>();
 
         var options = section.Get<BillingOptions>() ?? new BillingOptions();
 

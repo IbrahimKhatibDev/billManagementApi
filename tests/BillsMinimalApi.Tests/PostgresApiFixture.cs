@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using BillsMinimalApi.Billing;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Dtos;
@@ -90,6 +91,12 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     public FakeReceiptReader ReceiptReader { get; } = new();
 
     /// <summary>
+    /// Deterministic Stripe gateway replacement so tests never contact Stripe.
+    /// Reset between tests by <see cref="ResetAsync"/>.
+    /// </summary>
+    public FakeBillingGateway BillingGateway { get; } = new();
+
+    /// <summary>
     /// The clock the API reads "today" from for repeating bills. Set it to put
     /// the app on a given day; <see cref="ResetAsync"/> returns it to real time.
     /// </summary>
@@ -169,6 +176,8 @@ public sealed class PostgresApiFixture : IAsyncLifetime
 
                     services.RemoveAll<TimeProvider>();
                     services.AddSingleton<TimeProvider>(Clock);
+                    services.RemoveAll<IBillingGateway>();
+                    services.AddSingleton<IBillingGateway>(BillingGateway);
                     Logs.CaptureFrom(services);
                 });
             });
@@ -293,6 +302,7 @@ public sealed class PostgresApiFixture : IAsyncLifetime
     public async Task ResetAsync()
     {
         ReceiptReader.Reset();
+        BillingGateway.Reset();
         Clock.Reset();
         Logs.Clear();
 

@@ -1,3 +1,5 @@
+using BillsMinimalApi.Auth;
+using BillsMinimalApi.Billing;
 using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
@@ -40,27 +42,77 @@ public static class BankAccountEndpoints
         });
 
         // CREATE
-        group.MapPost("/", async (BankAccountDto dto, AppDbContext db, CancellationToken cancellationToken) =>
+        group.MapPost("/", async (
+            BankAccountDto dto,
+            AppDbContext db,
+            ICurrentUser currentUser,
+            EntitlementService entitlements,
+            CancellationToken cancellationToken) =>
         {
+            if (currentUser.Id is not { } userId)
+                return Results.Unauthorized();
+
             if (Problem(dto, out var name) is { } problem)
                 return Results.BadRequest(problem);
 
-            if (await NameTakenAsync(db, name, exceptId: 0, cancellationToken))
-                return Results.Conflict(ImportMessages.NameTaken);
-
-            var account = new BankAccount { Name = name, Kind = dto.Kind };
-            db.BankAccounts.Add(account);
-
-            try
+            var strategy = db.Database.CreateExecutionStrategy();
+            var outcome = await strategy.ExecuteAsync(async ct =>
             {
-                await db.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateException ex) when (IsNameTaken(ex))
-            {
-                // Two creates at once: the index decides.
-                return Results.Conflict(ImportMessages.NameTaken);
-            }
+                db.ChangeTracker.Clear();
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
+                await entitlements.LockUserQuotaAsync(userId, ct);
+
+                var plan = await entitlements.GetEffectivePlanAsync(userId, ct);
+                var limits = PlanLimits.For(plan);
+                if (limits.MaxBankAccounts is { } cap)
+                {
+                    var count = await db.BankAccounts
+                        .IgnoreQueryFilters()
+                        .CountAsync(a => a.OwnerId == userId, ct);
+
+                    if (count >= cap)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return (
+                            Error: (IResult?)QuotaResults.Exceeded(
+                                QuotaErrorCodes.BankAccountLimit,
+                                $"Free accounts can connect {cap} bank account. Upgrade to Pro for unlimited bank accounts.",
+                                upgradeAvailable: plan == PlanTier.Free,
+                                limit: cap,
+                                used: count),
+                            Account: (BankAccount?)null);
+                    }
+                }
+
+                if (await NameTakenAsync(db, name, exceptId: 0, ct))
+                {
+                    await transaction.RollbackAsync(ct);
+                    return (Error: (IResult?)Results.Conflict(ImportMessages.NameTaken), Account: (BankAccount?)null);
+                }
+
+                var created = new BankAccount { Name = name, Kind = dto.Kind };
+                db.BankAccounts.Add(created);
+
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException ex) when (IsNameTaken(ex))
+                {
+                    // Two creates at once: the index decides.
+                    await transaction.RollbackAsync(ct);
+                    return (Error: (IResult?)Results.Conflict(ImportMessages.NameTaken), Account: (BankAccount?)null);
+                }
+
+                await transaction.CommitAsync(ct);
+                return (Error: (IResult?)null, Account: (BankAccount?)created);
+            }, cancellationToken);
+
+            if (outcome.Error is { } error)
+                return error;
+
+            var account = outcome.Account!;
             return Results.Created($"{Route}/{account.Id}", ToDto(account));
         });
 

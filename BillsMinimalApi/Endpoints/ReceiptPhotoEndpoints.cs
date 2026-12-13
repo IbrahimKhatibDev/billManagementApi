@@ -1,3 +1,6 @@
+using BillsMinimalApi.Auth;
+using BillsMinimalApi.Billing;
+using BillsMinimalApi.Contracts;
 using BillsMinimalApi.Data;
 using BillsMinimalApi.Models;
 using BillsMinimalApi.Photos;
@@ -46,12 +49,17 @@ public static class ReceiptPhotoEndpoints
             long id,
             IFormFileCollection files,
             AppDbContext db,
+            ICurrentUser currentUser,
+            EntitlementService entitlements,
             IReceiptPhotoStore store,
             PhotoDeletionSignal deletionSignal,
             TimeProvider time,
             ILoggerFactory loggers,
             CancellationToken cancellationToken) =>
         {
+            if (currentUser.Id is not { } userId)
+                return Results.Unauthorized();
+
             var photos = files.GetFiles(ImageUploadRules.FieldName);
 
             if (ImageUploadRules.Check(photos) is { } problem)
@@ -92,6 +100,15 @@ public static class ReceiptPhotoEndpoints
                 prepared.Add((PhotoStorageKeys.NewKey(), normalized, free[i]));
             }
 
+            var incomingBytes = prepared.Sum(p => (long)p.Image.Bytes.Length);
+            var plan = await entitlements.GetEffectivePlanAsync(userId, cancellationToken);
+            var limits = PlanLimits.For(plan);
+            var usedBytes = await entitlements.GetPhotoStorageUsedBytesAsync(userId, cancellationToken);
+            if (usedBytes + incomingBytes > limits.PhotoStorageBytes)
+            {
+                return PhotoQuotaExceeded(plan, limits.PhotoStorageBytes, usedBytes);
+            }
+
             var logger = loggers.CreateLogger(LogCategory);
             var uploadedKeys = new List<string>(prepared.Count);
 
@@ -117,21 +134,44 @@ public static class ReceiptPhotoEndpoints
                 return Results.Problem(StorageUnavailableMessage, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
 
-            foreach (var item in prepared)
-            {
-                db.ReceiptPhotos.Add(new ReceiptPhoto
-                {
-                    ExpenseId = id,
-                    Position = item.Position,
-                    ContentType = item.Image.ContentType,
-                    StorageKey = item.Key,
-                    SizeBytes = item.Image.Bytes.Length,
-                });
-            }
-
+            IResult? quotaFailure;
+            var strategy = db.Database.CreateExecutionStrategy();
             try
             {
-                await db.SaveChangesAsync(cancellationToken);
+                quotaFailure = await strategy.ExecuteAsync<IResult?>(async ct =>
+                {
+                    db.ChangeTracker.Clear();
+                    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                    await entitlements.LockUserQuotaAsync(userId, ct);
+
+                    var lockedPlan = await entitlements.GetEffectivePlanAsync(userId, ct);
+                    var lockedLimits = PlanLimits.For(lockedPlan);
+                    var lockedUsedBytes = await entitlements.GetPhotoStorageUsedBytesAsync(userId, ct);
+
+                    if (lockedUsedBytes + incomingBytes > lockedLimits.PhotoStorageBytes)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return PhotoQuotaExceeded(lockedPlan, lockedLimits.PhotoStorageBytes, lockedUsedBytes);
+                    }
+
+                    foreach (var item in prepared)
+                    {
+                        db.ReceiptPhotos.Add(new ReceiptPhoto
+                        {
+                            ExpenseId = id,
+                            UploadedByUserId = userId,
+                            Position = item.Position,
+                            ContentType = item.Image.ContentType,
+                            StorageKey = item.Key,
+                            SizeBytes = item.Image.Bytes.Length,
+                        });
+                    }
+
+                    await db.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
+                    return null;
+                }, cancellationToken);
             }
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException
             {
@@ -150,6 +190,12 @@ public static class ReceiptPhotoEndpoints
             {
                 await CleanupUploadedAsync(uploadedKeys, store, db, deletionSignal, time, logger);
                 throw;
+            }
+
+            if (quotaFailure is not null)
+            {
+                await CleanupUploadedAsync(uploadedKeys, store, db, deletionSignal, time, logger);
+                return quotaFailure;
             }
 
             return Results.Created(
@@ -238,6 +284,16 @@ public static class ReceiptPhotoEndpoints
             return Results.NoContent();
         });
     }
+
+    private static IResult PhotoQuotaExceeded(PlanTier plan, long limitBytes, long usedBytes) =>
+        QuotaResults.Exceeded(
+            QuotaErrorCodes.PhotoStorageLimit,
+            plan == PlanTier.Free
+                ? "This upload exceeds your 50 MB photo storage limit. Delete old photos or upgrade to Pro for 2 GB."
+                : "This upload exceeds your 2 GB photo storage limit. Delete old photos to free up space.",
+            upgradeAvailable: plan == PlanTier.Free,
+            limit: limitBytes,
+            used: usedBytes);
 
     private static async Task CleanupUploadedAsync(
         IReadOnlyList<string> uploadedKeys,
