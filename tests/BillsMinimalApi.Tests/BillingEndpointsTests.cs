@@ -834,4 +834,91 @@ public sealed class BillingEndpointsTests : ApiTestBase
         Assert.NotNull(stored);
         Assert.Equal("sub_new", stored!.StripeSubscriptionId);
     }
+
+    [Fact]
+    public async Task Webhook_same_second_invoice_paid_after_subscription_deleted_keeps_canceled_and_free()
+    {
+        var (client, me, _) = await RegisterFreshAsync();
+        var t1 = new DateTime(2026, 12, 12, 10, 0, 0, DateTimeKind.Utc);
+        var tSame = t1.AddMinutes(5);
+        var initialEnd = new DateTime(2027, 1, 12, 10, 0, 0, DateTimeKind.Utc);
+        var renewedEnd = initialEnd.AddMonths(1);
+
+        Fixture.BillingGateway.Subscriptions["sub_same_sec"] = new StripeSubscriptionSnapshot(
+            SubscriptionId: "sub_same_sec",
+            CustomerId: "cus_same_sec",
+            PriceId: "price_pro_monthly",
+            Status: SubscriptionStatus.Active,
+            CurrentPeriodStart: t1,
+            CurrentPeriodEnd: initialEnd,
+            CancelAtPeriodEnd: false,
+            UserId: me.Id,
+            CreatedUtc: t1);
+
+        var checkoutEvt = new StripeWebhookEvent(
+            EventId: "evt_same_sec_checkout",
+            EventType: "checkout.session.completed",
+            Kind: StripeWebhookEventKind.CheckoutSessionCompleted,
+            CreatedUtc: t1,
+            CustomerId: "cus_same_sec",
+            UserId: me.Id,
+            Mode: "subscription",
+            SubscriptionId: "sub_same_sec");
+
+        using (var res = await PostWebhookAsync(JsonSerializer.Serialize(checkoutEvt, WebJson)))
+        {
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        }
+
+        // customer.subscription.deleted arrives first at tSame.
+        var deletedEvt = new StripeWebhookEvent(
+            EventId: "evt_same_sec_deleted",
+            EventType: "customer.subscription.deleted",
+            Kind: StripeWebhookEventKind.SubscriptionDeleted,
+            CreatedUtc: tSame,
+            CustomerId: "cus_same_sec",
+            UserId: me.Id,
+            SubscriptionId: "sub_same_sec",
+            Subscription: new StripeSubscriptionSnapshot(
+                SubscriptionId: "sub_same_sec",
+                CustomerId: "cus_same_sec",
+                PriceId: "price_pro_monthly",
+                Status: SubscriptionStatus.Canceled,
+                CurrentPeriodStart: t1,
+                CurrentPeriodEnd: initialEnd,
+                CancelAtPeriodEnd: false,
+                UserId: me.Id));
+
+        using (var res = await PostWebhookAsync(JsonSerializer.Serialize(deletedEvt, WebJson)))
+        {
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        }
+
+        // invoice.paid arrives afterwards with the exact same 1-second Stripe timestamp tSame.
+        var invoicePaidEvt = new StripeWebhookEvent(
+            EventId: "evt_same_sec_paid",
+            EventType: "invoice.paid",
+            Kind: StripeWebhookEventKind.InvoicePaid,
+            CreatedUtc: tSame,
+            CustomerId: "cus_same_sec",
+            UserId: me.Id,
+            SubscriptionId: "sub_same_sec",
+            InvoicePeriodEndUtc: renewedEnd);
+
+        using (var res = await PostWebhookAsync(JsonSerializer.Serialize(invoicePaidEvt, WebJson)))
+        {
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        }
+
+        var overview = await client.GetFromJsonAsync<BillingOverviewDto>(BillingRoute);
+        Assert.NotNull(overview);
+        Assert.Equal(SubscriptionStatus.Canceled, overview!.Status);
+        Assert.Equal(PlanTier.Free, overview.Plan);
+        Assert.Equal(initialEnd, overview.CurrentPeriodEnd);
+
+        var stored = await ReadUserSubscriptionAsync(me.Id);
+        Assert.NotNull(stored);
+        Assert.Equal(SubscriptionStatus.Canceled, stored!.Status);
+        Assert.Equal(initialEnd, stored.CurrentPeriodEnd);
+    }
 }

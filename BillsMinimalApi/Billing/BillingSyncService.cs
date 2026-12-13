@@ -68,6 +68,15 @@ public static class BillingSyncRules
         currentStatus is SubscriptionStatus.Active or SubscriptionStatus.Incomplete;
 
     /// <summary>
+    /// An <c>invoice.paid</c> event transitions non-canceled subscriptions to
+    /// <see cref="SubscriptionStatus.Active"/>, without resurrecting an already-terminal
+    /// <see cref="SubscriptionStatus.Canceled"/> subscription on same-second
+    /// out-of-order webhook delivery.
+    /// </summary>
+    public static bool ShouldTransitionOnInvoicePaid(SubscriptionStatus currentStatus) =>
+        currentStatus != SubscriptionStatus.Canceled;
+
+    /// <summary>
     /// Allows a subscription snapshot update unless it is a non-Pro event for a different
     /// superseded subscription (e.g., an abandoned checkout expiring as <c>incomplete_expired</c>)
     /// while the user currently holds an active Pro subscription.
@@ -332,7 +341,8 @@ public sealed class BillingSyncService
 
             case StripeWebhookEventKind.InvoicePaid:
                 if (existing is not null
-                    && MatchesSubscription(existing.StripeSubscriptionId, webhookEvent.SubscriptionId))
+                    && MatchesSubscription(existing.StripeSubscriptionId, webhookEvent.SubscriptionId)
+                    && BillingSyncRules.ShouldTransitionOnInvoicePaid(existing.Status))
                 {
                     existing.Status = SubscriptionStatus.Active;
                     if (webhookEvent.InvoicePeriodEndUtc is { } periodEnd)
@@ -361,21 +371,34 @@ public sealed class BillingSyncService
         return created;
     }
 
-    private static void ApplySnapshotToEntity(
+    internal static void ApplySnapshotToEntity(
         UserSubscription entity,
         string? customerId,
         StripeSubscriptionSnapshot snapshot,
         DateTime eventCreatedUtc,
         DateTime now)
     {
+        var sameSubscription = string.Equals(
+            entity.StripeSubscriptionId,
+            snapshot.SubscriptionId,
+            StringComparison.Ordinal);
+        var normalizedStart = UtcDateTime.Normalize(snapshot.CurrentPeriodStart);
+        var normalizedEnd = UtcDateTime.Normalize(snapshot.CurrentPeriodEnd);
+
         entity.StripeCustomerId = NullIfWhiteSpace(customerId)
             ?? NullIfWhiteSpace(snapshot.CustomerId)
             ?? entity.StripeCustomerId;
         entity.StripeSubscriptionId = snapshot.SubscriptionId;
-        entity.StripePriceId = snapshot.PriceId ?? entity.StripePriceId;
+        entity.StripePriceId = sameSubscription
+            ? snapshot.PriceId ?? entity.StripePriceId
+            : snapshot.PriceId;
         entity.Status = snapshot.Status;
-        entity.CurrentPeriodStart = UtcDateTime.Normalize(snapshot.CurrentPeriodStart) ?? entity.CurrentPeriodStart;
-        entity.CurrentPeriodEnd = UtcDateTime.Normalize(snapshot.CurrentPeriodEnd) ?? entity.CurrentPeriodEnd;
+        entity.CurrentPeriodStart = sameSubscription
+            ? normalizedStart ?? entity.CurrentPeriodStart
+            : normalizedStart;
+        entity.CurrentPeriodEnd = sameSubscription
+            ? normalizedEnd ?? entity.CurrentPeriodEnd
+            : normalizedEnd;
         entity.CancelAtPeriodEnd = snapshot.CancelAtPeriodEnd;
         entity.LastStripeEventCreated = eventCreatedUtc;
         entity.UpdatedAt = now;

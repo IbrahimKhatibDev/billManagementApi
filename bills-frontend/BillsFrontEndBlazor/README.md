@@ -592,18 +592,21 @@ window, and a free-form range gives a hundred ways to ask a question nobody asks
 
 ### 📥 CSV export
 
-The Export CSV button is a plain `<a href="reports/bills.csv?range=..." download>`
-(carrying `&spaceId={id}` when a space is active)
-pointing at a Minimal API endpoint mapped in this app's own `Program.cs`. It
-re-parses the range through the same `ReportRanges` helper the page uses, and
-forwards `spaceId` as `X-Space-Id`, so an export can never cover a different set
-of bills or a different space than the page it was downloaded from (and returns
-**404** for a space the caller does not belong to).
+For **Pro** accounts, the Export CSV button is a plain
+`<a href="reports/bills.csv?range=..." download>` (carrying `&spaceId={id}` when
+a space is active) pointing at a Minimal API endpoint mapped in this app's own
+`Program.cs` (while Free accounts see **Export CSV · Pro** linking to
+`/billing?upgrade=csv_export`). It re-parses the range through the same
+`ReportRanges` helper the page uses, and forwards `spaceId` as `X-Space-Id`, so
+an export can never cover a different set of bills or a different space than the
+page it was downloaded from.
 
-That endpoint hands the window to the API rather than filtering a list here: the
-list endpoint pages, so "download everything and filter it" would export the
-first ten bills. `BillService.GetAllInRangeAsync` walks the pages at the maximum
-page size and the database does the filtering and the ordering.
+That endpoint calls `BillService.GetExportInRangeAsync`, which hits the API's
+Pro-only `GET /restapi/BillDtos/export` endpoint rather than filtering or paging
+through the list endpoint here: Postgres does the filtering and due-date
+ordering in one call, `/reports/bills.csv` redirects `402 Payment Required`
+responses to `/billing?upgrade=csv_export`, and unknown/non-member spaces return
+**404**.
 
 The file is RFC 4180 with CRLF line endings and a UTF-8 BOM — Excel on Windows
 otherwise decodes it as the system code page and mangles any payee name that is

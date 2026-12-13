@@ -96,8 +96,7 @@ BillsMinimalApi/
 │   ├── Space.cs                  Personal or named shared space
 │   ├── SpaceInvite.cs            hashed single-use 7-day invite token
 │   ├── SpaceMember.cs            user membership in a space
-│   ├── UserSubscription.cs       persisted Stripe customer/subscription state
-│   └── bill.cs                   the entity
+│   └── UserSubscription.cs       persisted Stripe customer/subscription state
 ├── Photos/
 │   ├── IReceiptPhotoStore.cs     object storage abstraction for receipt photos
 │   ├── LocalFileReceiptPhotoStore.cs  atomic local disk photo store
@@ -1495,12 +1494,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-1,403 tests across two projects, split by what they need to run:
+1,412 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 902 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, receipt image normalization, Gemini/Claude request & reader logic, two-tier escalation & provider setup, photo storage options/keys/stores/outbox backoff, plan limits, billing startup validation, Stripe webhook mapping, and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 501 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 910 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, receipt image normalization, Gemini/Claude request & reader logic, two-tier escalation & provider setup, photo storage options/keys/stores/outbox backoff, plan limits, billing startup validation, Stripe webhook mapping, and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 502 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1527,7 +1526,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-501 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+502 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their

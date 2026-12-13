@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using BillsMinimalApi.Billing;
 using BillsMinimalApi.Contracts;
+using BillsMinimalApi.Models;
 
 namespace BillsMinimalApi.UnitTests;
 
@@ -74,6 +75,115 @@ public sealed class StripeWebhookMappingTests
         Assert.Equal(
             expectedShouldTransition,
             BillingSyncRules.ShouldTransitionOnPaymentFailed(currentStatus));
+    }
+
+    [Theory]
+    [InlineData(SubscriptionStatus.Active, true)]
+    [InlineData(SubscriptionStatus.Incomplete, true)]
+    [InlineData(SubscriptionStatus.PastDue, true)]
+    [InlineData(SubscriptionStatus.Unpaid, true)]
+    [InlineData(SubscriptionStatus.None, true)]
+    [InlineData(SubscriptionStatus.Canceled, false)]
+    public void InvoicePaid_does_not_resurrect_canceled_subscription(
+        SubscriptionStatus currentStatus,
+        bool expectedShouldTransition)
+    {
+        Assert.Equal(
+            expectedShouldTransition,
+            BillingSyncRules.ShouldTransitionOnInvoicePaid(currentStatus));
+    }
+
+    [Fact]
+    public void ApplySnapshotToEntity_clears_stale_price_and_period_dates_when_subscription_id_changes()
+    {
+        var oldStart = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var oldEnd = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 12, 12, 12, 0, 0, DateTimeKind.Utc);
+
+        var entity = new UserSubscription
+        {
+            UserId = "user-1",
+            StripeCustomerId = "cus_1",
+            StripeSubscriptionId = "sub_old",
+            StripePriceId = "price_old",
+            Status = SubscriptionStatus.Canceled,
+            CurrentPeriodStart = oldStart,
+            CurrentPeriodEnd = oldEnd,
+            CancelAtPeriodEnd = true,
+            LastStripeEventCreated = oldStart,
+            UpdatedAt = oldStart,
+        };
+
+        var newIncompleteSnapshot = new StripeSubscriptionSnapshot(
+            SubscriptionId: "sub_new",
+            CustomerId: null,
+            PriceId: null,
+            Status: SubscriptionStatus.Incomplete,
+            CurrentPeriodStart: null,
+            CurrentPeriodEnd: null,
+            CancelAtPeriodEnd: false);
+
+        BillingSyncService.ApplySnapshotToEntity(
+            entity,
+            customerId: null,
+            newIncompleteSnapshot,
+            eventCreatedUtc: now,
+            now: now);
+
+        Assert.Equal("cus_1", entity.StripeCustomerId);
+        Assert.Equal("sub_new", entity.StripeSubscriptionId);
+        Assert.Null(entity.StripePriceId);
+        Assert.Equal(SubscriptionStatus.Incomplete, entity.Status);
+        Assert.Null(entity.CurrentPeriodStart);
+        Assert.Null(entity.CurrentPeriodEnd);
+        Assert.False(entity.CancelAtPeriodEnd);
+        Assert.Equal(now, entity.LastStripeEventCreated);
+        Assert.Equal(now, entity.UpdatedAt);
+    }
+
+    [Fact]
+    public void ApplySnapshotToEntity_preserves_existing_price_and_period_dates_when_subscription_id_matches()
+    {
+        var start = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        var end = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var now = new DateTime(2026, 12, 12, 12, 0, 0, DateTimeKind.Utc);
+
+        var entity = new UserSubscription
+        {
+            UserId = "user-1",
+            StripeCustomerId = "cus_1",
+            StripeSubscriptionId = "sub_same",
+            StripePriceId = "price_pro_monthly",
+            Status = SubscriptionStatus.Active,
+            CurrentPeriodStart = start,
+            CurrentPeriodEnd = end,
+            CancelAtPeriodEnd = false,
+            LastStripeEventCreated = start,
+            UpdatedAt = start,
+        };
+
+        var partialSnapshot = new StripeSubscriptionSnapshot(
+            SubscriptionId: "sub_same",
+            CustomerId: "cus_1",
+            PriceId: null,
+            Status: SubscriptionStatus.PastDue,
+            CurrentPeriodStart: null,
+            CurrentPeriodEnd: null,
+            CancelAtPeriodEnd: true);
+
+        BillingSyncService.ApplySnapshotToEntity(
+            entity,
+            customerId: null,
+            partialSnapshot,
+            eventCreatedUtc: now,
+            now: now);
+
+        Assert.Equal("sub_same", entity.StripeSubscriptionId);
+        Assert.Equal("price_pro_monthly", entity.StripePriceId);
+        Assert.Equal(SubscriptionStatus.PastDue, entity.Status);
+        Assert.Equal(start, entity.CurrentPeriodStart);
+        Assert.Equal(end, entity.CurrentPeriodEnd);
+        Assert.True(entity.CancelAtPeriodEnd);
     }
 
     [Fact]

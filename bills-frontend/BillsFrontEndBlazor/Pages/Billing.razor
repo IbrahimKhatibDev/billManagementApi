@@ -197,7 +197,7 @@
                          aria-label="Receipt scans: @scansUsed of @scansLimit"
                          aria-valuemin="0"
                          aria-valuemax="@scansLimit"
-                         aria-valuenow="@scansUsed">
+                         aria-valuenow="@Math.Min(scansUsed, scansLimit)">
                         <div class="meter-fill @(scansWarn ? "is-warning" : null)"
                              style="width: @FormatPercentCss(scansPercent)%"></div>
                     </div>
@@ -260,7 +260,7 @@
                          aria-label="Shared spaces: @spacesUsed of @spacesLimit"
                          aria-valuemin="0"
                          aria-valuemax="@spacesLimit"
-                         aria-valuenow="@spacesUsed">
+                         aria-valuenow="@Math.Min(spacesUsed, spacesLimit)">
                         <div class="meter-fill @(spacesWarn ? "is-warning" : null)"
                              style="width: @FormatPercentCss(spacesPercent)%"></div>
                     </div>
@@ -293,7 +293,7 @@
                              aria-label="Bank accounts: @accountsUsed of @accountsLimit"
                              aria-valuemin="0"
                              aria-valuemax="@accountsLimit"
-                             aria-valuenow="@accountsUsed">
+                             aria-valuenow="@Math.Min(accountsUsed, accountsLimit)">
                             <div class="meter-fill @(accountsWarn ? "is-warning" : null)"
                                  style="width: @FormatPercentCss(accountsPercent)%"></div>
                         </div>

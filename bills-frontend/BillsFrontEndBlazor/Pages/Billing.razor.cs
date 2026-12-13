@@ -219,6 +219,11 @@ public partial class Billing : IDisposable
             {
                 _overview = overview;
                 _hasLoadedOnce = true;
+
+                if (SpaceState.Me is not null && SpaceState.Me.Plan != overview.Plan)
+                {
+                    await SpaceState.RefreshMeAsync(_cts.Token);
+                }
             }
             else
             {

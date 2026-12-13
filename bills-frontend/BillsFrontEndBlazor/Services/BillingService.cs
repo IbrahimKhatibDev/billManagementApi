@@ -82,13 +82,21 @@ public class BillingService
 
     private static BillingResult<BillingRedirectDto> ValidateRedirect(BillingResult<BillingRedirectDto> result)
     {
-        if (result.Success && string.IsNullOrWhiteSpace(result.Value?.Url))
+        if (!result.Success)
+        {
+            return result;
+        }
+
+        var url = result.Value?.Url;
+        if (string.IsNullOrWhiteSpace(url)
+            || !Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
         {
             return new BillingResult<BillingRedirectDto>(
                 false,
                 null,
                 result.Status,
-                "The server did not return a billing redirect link.");
+                "The server did not return a valid billing redirect link.");
         }
 
         return result;
