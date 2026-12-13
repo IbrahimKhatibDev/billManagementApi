@@ -79,7 +79,11 @@
                 @(invite.MemberCount == 1 ? "1 member" : $"{invite.MemberCount} members")
             </p>
 
-            @if (_joinError is not null)
+            @if (_joinQuota is not null)
+            {
+                <QuotaNotice Quota="@_joinQuota" Class="mb-3" />
+            }
+            else if (_joinError is not null)
             {
                 <div class="alert alert-danger py-2 px-3 mb-3" role="alert">
                     @_joinError
@@ -112,6 +116,7 @@
     private bool _busy;
     private string? _loadError;
     private string? _joinError;
+    private QuotaError? _joinQuota;
     private InvitePreviewDto? _preview;
 
     protected override async Task OnParametersSetAsync()
@@ -133,6 +138,7 @@
         _invalid = false;
         _loadError = null;
         _joinError = null;
+        _joinQuota = null;
         _preview = null;
 
         if (string.IsNullOrWhiteSpace(Token))
@@ -169,6 +175,7 @@
 
         _busy = true;
         _joinError = null;
+        _joinQuota = null;
 
         try
         {
@@ -192,7 +199,14 @@
                 return;
             }
 
-            _joinError = result.ToMessage("Could not join the space. Try again.");
+            if (result.Quota is { } quota)
+            {
+                _joinQuota = quota;
+            }
+            else
+            {
+                _joinError = result.ToMessage("Could not join the space. Try again.");
+            }
         }
         finally
         {

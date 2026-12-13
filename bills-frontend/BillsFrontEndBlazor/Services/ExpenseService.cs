@@ -17,14 +17,20 @@ namespace BillsFrontEndBlazor.Services
         bool Success,
         HttpStatusCode? Status,
         long? CreatedId = null,
-        string? Message = null)
+        string? Message = null,
+        QuotaError? Quota = null)
     {
         public bool IsConflict => Status == HttpStatusCode.Conflict;
 
         public bool IsNotFound => Status == HttpStatusCode.NotFound;
 
+        public bool IsPaymentRequired => Status == HttpStatusCode.PaymentRequired;
+
         public string ToMessage(string action) => this switch
         {
+            { Quota: { Message: { Length: > 0 } quotaMessage } } => quotaMessage,
+            { Status: HttpStatusCode.PaymentRequired, Message: { Length: > 0 } message } => message,
+            { Status: HttpStatusCode.PaymentRequired } => "You've reached a plan limit.",
             { Status: HttpStatusCode.BadRequest or HttpStatusCode.Forbidden, Message: { } message } => message,
             { Status: HttpStatusCode.Conflict, Message: SpaceMessages.LockedByFormerMember } =>
                 SpaceMessages.LockedByFormerMember,
@@ -59,22 +65,29 @@ namespace BillsFrontEndBlazor.Services
     /// <summary>Outcome of <c>POST /restapi/receipts/read</c>: the reading, or
     /// the status it failed with. A receipt the model could not read is still
     /// a success here — the reading says so itself.</summary>
-    public sealed record ReceiptReadResult(ReceiptReading? Reading, HttpStatusCode? Status)
+    public sealed record ReceiptReadResult(
+        ReceiptReading? Reading,
+        HttpStatusCode? Status,
+        QuotaError? Quota = null)
     {
         public bool Success => Reading is not null;
 
-        public string ToMessage() => Status switch
+        public bool IsPaymentRequired => Status == HttpStatusCode.PaymentRequired;
+
+        public string ToMessage() => this switch
         {
-            HttpStatusCode.TooManyRequests =>
+            { Quota: { Message: { Length: > 0 } quotaMessage } } => quotaMessage,
+            { Status: HttpStatusCode.PaymentRequired } =>
+                "You've reached your monthly receipt scan limit.",
+            { Status: HttpStatusCode.TooManyRequests } =>
                 "Too many receipts read in the last hour — try again later.",
-            HttpStatusCode.BadRequest =>
+            { Status: HttpStatusCode.BadRequest } =>
                 "Those photos were not accepted. Use up to 4 JPEG, PNG or WebP images.",
-            HttpStatusCode.RequestEntityTooLarge =>
+            { Status: HttpStatusCode.RequestEntityTooLarge } =>
                 "Those photos are too large to send.",
-            HttpStatusCode.Unauthorized =>
+            { Status: HttpStatusCode.Unauthorized } =>
                 "Your session has expired. Reload the page to sign in again.",
-            _ when Reading is null && Status is { } code
-                   && code >= HttpStatusCode.OK && code < HttpStatusCode.MultipleChoices =>
+            { Reading: null, Status: >= HttpStatusCode.OK and < HttpStatusCode.MultipleChoices } =>
                 "The server's answer couldn't be read — try again.",
             _ => "Could not read the receipt. Is the API running?",
         };
@@ -236,8 +249,7 @@ namespace BillsFrontEndBlazor.Services
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    var message = await BillService.ReadMessageAsync(response, ct);
-                    return new ExpenseWriteResult(false, response.StatusCode, null, message);
+                    return await ReadFailureAsync(response, ct);
                 }
 
                 Expense? created;
@@ -321,6 +333,12 @@ namespace BillsFrontEndBlazor.Services
                 request.Content = PhotoForm(photos);
                 using var response = await _http.SendAsync(request, ct);
 
+                if (response.StatusCode == HttpStatusCode.PaymentRequired)
+                {
+                    var quota = await QuotaError.TryReadAsync(response, ct);
+                    return new ReceiptReadResult(null, response.StatusCode, quota);
+                }
+
                 if (!response.IsSuccessStatusCode)
                 {
                     return new ReceiptReadResult(null, response.StatusCode);
@@ -355,11 +373,17 @@ namespace BillsFrontEndBlazor.Services
         /// <summary>Stores a scanned receipt's photos on the expense just
         /// created from it. All of them or none: the API saves them together.</summary>
         public Task<ExpenseWriteResult> UploadPhotosAsync(
-            long expenseId, IReadOnlyList<ScannedPhoto> photos, CancellationToken ct = default)
+            long expenseId, IReadOnlyList<ScannedPhoto> photos, CancellationToken ct = default) =>
+            UploadPhotosAsync(expenseId, photos, spaceId: null, ct);
+
+        /// <summary>Overload targeting an explicit space (for example when an
+        /// expense with pending photos is moved between spaces on retry).</summary>
+        public Task<ExpenseWriteResult> UploadPhotosAsync(
+            long expenseId, IReadOnlyList<ScannedPhoto> photos, long? spaceId, CancellationToken ct = default)
             => SendAsync(
                 async () =>
                 {
-                    using var request = CreateRequest(HttpMethod.Post, $"{Route}/{expenseId}/photos");
+                    using var request = CreateRequest(HttpMethod.Post, $"{Route}/{expenseId}/photos", spaceId);
                     request.Content = PhotoForm(photos);
                     return await _http.SendAsync(request, ct);
                 },
@@ -479,8 +503,9 @@ namespace BillsFrontEndBlazor.Services
             try
             {
                 using var response = await send();
-                var message = response.IsSuccessStatusCode ? null : await BillService.ReadMessageAsync(response, ct);
-                return new ExpenseWriteResult(response.IsSuccessStatusCode, response.StatusCode, null, message);
+                return response.IsSuccessStatusCode
+                    ? new ExpenseWriteResult(true, response.StatusCode)
+                    : await ReadFailureAsync(response, ct);
             }
             catch (HttpRequestException)
             {
@@ -490,6 +515,20 @@ namespace BillsFrontEndBlazor.Services
             {
                 return new ExpenseWriteResult(false, null);
             }
+        }
+
+        private static async Task<ExpenseWriteResult> ReadFailureAsync(
+            HttpResponseMessage response,
+            CancellationToken ct)
+        {
+            if (response.StatusCode == HttpStatusCode.PaymentRequired)
+            {
+                var quota = await QuotaError.TryReadAsync(response, ct);
+                return new ExpenseWriteResult(false, response.StatusCode, null, quota?.Message, quota);
+            }
+
+            var message = await BillService.ReadMessageAsync(response, ct);
+            return new ExpenseWriteResult(false, response.StatusCode, null, message);
         }
     }
 }

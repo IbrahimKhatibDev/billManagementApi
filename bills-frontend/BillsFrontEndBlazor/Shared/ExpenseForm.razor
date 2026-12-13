@@ -24,6 +24,8 @@
 
                 <div class="modal-body">
 
+                    <QuotaNotice Quota="@QuotaError" Lead="@QuotaLead" Class="mb-3" />
+
                     @if (FromBill)
                     {
                         <p class="from-bill-note">
@@ -379,6 +381,16 @@
     /// it and takes the id out of <c>Model.PhotoIds</c>.</summary>
     [Parameter]
     public EventCallback<long> OnDeletePhoto { get; set; }
+
+    /// <summary>Quota refusal surfaced inline (for example photo storage
+    /// exceeded when saving scanned receipt photos).</summary>
+    [Parameter]
+    public QuotaError? QuotaError { get; set; }
+
+    /// <summary>Optional short sentence shown before <see cref="QuotaError"/>'s
+    /// message (such as confirming the expense itself was saved).</summary>
+    [Parameter]
+    public string? QuotaLead { get; set; }
 
     private bool _confirmingDelete;
 

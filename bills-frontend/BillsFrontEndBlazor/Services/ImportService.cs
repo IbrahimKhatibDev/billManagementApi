@@ -12,13 +12,21 @@ namespace BillsFrontEndBlazor.Services
     /// </summary>
     /// <param name="Message">The refusal's sentence, word for word, when the
     /// API sent one (ImportMessages, BillMessages.Changed).</param>
-    public sealed record ImportResult<T>(bool Success, T? Value, HttpStatusCode? Status, string? Message)
+    public sealed record ImportResult<T>(
+        bool Success,
+        T? Value,
+        HttpStatusCode? Status,
+        string? Message,
+        QuotaError? Quota = null)
     {
-        public string ToMessage() => Message ?? Status switch
+        public bool IsPaymentRequired => Status == HttpStatusCode.PaymentRequired;
+
+        public string ToMessage() => Quota?.Message ?? Message ?? Status switch
         {
             HttpStatusCode.Unauthorized => "Your session has expired. Reload the page to sign in again.",
             HttpStatusCode.NotFound => "That account no longer exists. Close this and open Import again.",
             HttpStatusCode.Conflict => ImportMessages.Changed,
+            HttpStatusCode.PaymentRequired => "You've reached a plan limit.",
             HttpStatusCode.RequestEntityTooLarge => ImportMessages.TooLarge,
             HttpStatusCode.BadRequest => "That wasn't accepted. Check it and try again.",
             { } code when code >= HttpStatusCode.OK && code < HttpStatusCode.MultipleChoices =>
@@ -130,6 +138,12 @@ namespace BillsFrontEndBlazor.Services
 
                 if (!response.IsSuccessStatusCode)
                 {
+                    if (response.StatusCode == HttpStatusCode.PaymentRequired)
+                    {
+                        var quota = await QuotaError.TryReadAsync(response, ct);
+                        return new ImportResult<T>(false, default, response.StatusCode, quota?.Message, quota);
+                    }
+
                     return new ImportResult<T>(
                         false, default, response.StatusCode, await BillService.ReadMessageAsync(response, ct));
                 }

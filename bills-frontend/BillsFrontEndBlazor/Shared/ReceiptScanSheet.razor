@@ -84,6 +84,8 @@
                         </p>
                     }
 
+                    <QuotaNotice Quota="@_quotaError" Class="mt-3" />
+
                 </div>
 
                 <div class="modal-footer">
@@ -144,6 +146,8 @@
     /// to be paid for.</summary>
     private readonly CancellationTokenSource _lifetime = new();
 
+    private QuotaError? _quotaError;
+
     private bool _disposed;
 
     private bool Busy => _loading || _reading;
@@ -172,6 +176,7 @@
         // to expect, so it is told to expect them all and the extra are skipped.
         var files = e.GetMultipleFiles(e.FileCount);
 
+        _quotaError = null;
         _loading = true;
         StateHasChanged();
 
@@ -303,6 +308,7 @@
     {
         if (!Busy)
         {
+            _quotaError = null;
             _photos.Remove(photo);
         }
     }
@@ -313,6 +319,7 @@
     {
         if (!_reading)
         {
+            _quotaError = null;
             _batch?.Cancel();
             _photos.Clear();
         }
@@ -333,6 +340,7 @@
             return;
         }
 
+        _quotaError = null;
         _reading = true;
 
         ReceiptReadResult result;
@@ -358,10 +366,16 @@
             return;
         }
 
-        // Over the hourly limit, or the API could not be reached: the sheet
+        // Over the limit, or the API could not be reached: the sheet
         // stays open with its photos, so trying again is one tap.
         if (result.Reading is not { } reading)
         {
+            if (result.Quota is { } quota)
+            {
+                _quotaError = quota;
+                return;
+            }
+
             Toasts.ShowError(result.ToMessage());
             return;
         }

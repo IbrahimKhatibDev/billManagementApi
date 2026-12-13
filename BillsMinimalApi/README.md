@@ -28,6 +28,15 @@ BillsMinimalApi/
 │   ├── JwtOptions.cs             the Jwt config section, with a key-length rule
 │   ├── JwtTokenService.cs        issues the bearer tokens
 │   └── SpaceResolutionMiddleware.cs  resolves X-Space-Id on space-scoped routes
+├── Billing/
+│   ├── BillingOptions.cs         Stripe price, redirect origin, and env-var names
+│   ├── BillingSetup.cs           DI registration and fail-fast startup validation
+│   ├── BillingSyncService.cs     idempotent webhook + checkout subscription sync
+│   ├── EntitlementService.cs     Free/Pro limits, usage, member caps, quota locks
+│   ├── IBillingGateway.cs        Stripe gateway seam + webhook/session snapshots
+│   ├── QuotaResults.cs           consistent 402 ProblemDetails quota responses
+│   ├── StripeBillingGateway.cs   Stripe.net Checkout, Portal, and webhook impl
+│   └── UnconfiguredBillingGateway.cs  no-op gateway when STRIPE_SECRET_KEY is unset
 ├── Data/
 │   ├── AppDbContext.cs           EF model, UTC converters, audit stamping,
 │   │                             space and owner query filters, Identity tables
@@ -45,7 +54,8 @@ BillsMinimalApi/
 │   ├── AuthEndpoints.cs          /auth/register, /auth/login, GET/PUT /auth/me
 │   ├── BalanceEndpoints.cs       /restapi/balances and /restapi/settlements
 │   ├── BankAccountEndpoints.cs   the bank accounts route group
-│   ├── BillEndPoints.cs          the bills route group
+│   ├── BillEndPoints.cs          the bills route group (including /export)
+│   ├── BillingEndpoints.cs       /restapi/billing/* and /webhooks/stripe
 │   ├── ExpenseEndpoints.cs       the expenses route group
 │   ├── HealthEndpoints.cs        /health/live, /health/ready
 │   ├── ImportEndpoints.cs        reading a bank file, and importing it
@@ -79,11 +89,15 @@ BillsMinimalApi/
 │   ├── ExpenseSplit.cs           shared-space participant on an expense
 │   ├── ISpaceRecord.cs           contract for space-scoped entities
 │   ├── PendingPhotoDeletion.cs   outbox row for pending object-storage deletes
-│   ├── ReceiptPhoto.cs           receipt photo metadata (StorageKey, SizeBytes)
+│   ├── ProcessedStripeEvent.cs   idempotency log for handled Stripe webhook events
+│   ├── ReceiptPhoto.cs           receipt photo metadata (StorageKey, SizeBytes, UploadedByUserId)
+│   ├── ReceiptScanUsage.cs       per-user UTC monthly receipt scan counter
 │   ├── Settlement.cs             recorded settle-up transfer in a shared space
 │   ├── Space.cs                  Personal or named shared space
 │   ├── SpaceInvite.cs            hashed single-use 7-day invite token
-│   └── SpaceMember.cs            user membership in a space
+│   ├── SpaceMember.cs            user membership in a space
+│   ├── UserSubscription.cs       persisted Stripe customer/subscription state
+│   └── bill.cs                   the entity
 ├── Photos/
 │   ├── IReceiptPhotoStore.cs     object storage abstraction for receipt photos
 │   ├── LocalFileReceiptPhotoStore.cs  atomic local disk photo store
@@ -238,8 +252,8 @@ belong to accounts, and an account only ever sees its own.
 ```
 POST /auth/register   {"email": "...", "password": "...", "displayName": "..."}   → 200 + token, or 400
 POST /auth/login      {"email": "...", "password": "..."}                         → 200 + token, or 401
-GET  /auth/me                                                                     → 200 {id, email, displayName}, or 401
-PUT  /auth/me         {"displayName": "..."}                                      → 200 {id, email, displayName}, or 400 / 401
+GET  /auth/me                                                                     → 200 {id, email, displayName, plan}, or 401
+PUT  /auth/me         {"displayName": "..."}                                      → 200 {id, email, displayName, plan}, or 400 / 401
 ```
 
 `displayName` on `/auth/register` is optional (1–60 characters when supplied;
@@ -421,15 +435,16 @@ Bills live under one base route:
 | `GET` | `/auth/me` | 200 | 401 |
 | `PUT` | `/auth/me` | 200 | 400, 401 |
 | `GET` | `/restapi/spaces` | 200 + spaces | — |
-| `POST` | `/restapi/spaces` | 201 + `Location` | 400 |
+| `POST` | `/restapi/spaces` | 201 + `Location` | 400, **402** |
 | `PUT` | `/restapi/spaces/{id}` | 200 | 400, 404, **409** |
 | `POST` | `/restapi/spaces/{id}/leave` | 204 | 400, 404, **409** |
 | `GET` | `/restapi/spaces/{id}/invites` | 200 + active invites | 400, 404 |
-| `POST` | `/restapi/spaces/{id}/invites` | 201 + invite token | 400, 404 |
+| `POST` | `/restapi/spaces/{id}/invites` | 201 + invite token | 400, **402**, 404 |
 | `DELETE` | `/restapi/spaces/{id}/invites/{inviteId}` | 204 | 400, 404 |
 | `GET` | `/restapi/invites/{token}` | 200 + preview | 404, **429** |
-| `POST` | `/restapi/invites/{token}/join` | 200 + join result | 404, **429** |
+| `POST` | `/restapi/invites/{token}/join` | 200 + join result | **402**, 404, **429** |
 | `GET` | `/restapi/BillDtos` | 200 + one page | 400, 404 |
+| `GET` | `/restapi/BillDtos/export` | 200 + all bills in range | 400, **402**, 404 |
 | `GET` | `/restapi/BillDtos/summary` | 200 + aggregates | 400, 404 |
 | `GET` | `/restapi/BillDtos/{id}` | 200 | 400, 404 |
 | `POST` | `/restapi/BillDtos` | 201 + `Location` | 400, 404 |
@@ -440,15 +455,22 @@ Bills live under one base route:
 | `GET` | `/restapi/balances` | 200 + balances, suggestions, settlements | 400, 404 |
 | `POST` | `/restapi/settlements` | 201 + `SettlementDto` | 400, 404 |
 | `DELETE` | `/restapi/settlements/{id}` | 204 | 400, 404, **409** |
-| `POST` | `/restapi/receipts/read` | 200 + a reading | 400, 404, **429** |
-| `POST` | `/restapi/expenses/{id}/photos` | 201 + photo ids | 400, 404, **409**, 503 |
+| `POST` | `/restapi/receipts/read` | 200 + a reading | 400, **402**, 404, **429** |
+| `POST` | `/restapi/expenses/{id}/photos` | 201 + photo ids | 400, **402**, 404, **409**, 503 |
 | `GET` | `/restapi/receipt-photos/{id}` | 200 + the image | 400, 404, 503 |
 | `DELETE` | `/restapi/receipt-photos/{id}` | 204 | 400, 404 |
+| `POST` | `/restapi/bank-accounts` | 201 + `BankAccountDto` | 400, **402**, **409** |
+| `GET` | `/restapi/billing` | 200 + `BillingOverviewDto` | 401 |
+| `POST` | `/restapi/billing/checkout` | 200 + `{ url }` | 401, **403**, **409**, 503 |
+| `POST` | `/restapi/billing/portal` | 200 + `{ url }` | 400, 401, **403**, 503 |
+| `POST` | `/restapi/billing/checkout/sync` | 200 + `BillingOverviewDto` | 400, 401, **403**, 404, 503 |
+| `POST` | `/webhooks/stripe` | 200 | 400, **413**, 503 |
 | `GET` | `/health/live` | 200 | — |
 | `GET` | `/health/ready` | 200 | 503, **429** |
 
 Every `/restapi` row also answers **401** without a bearer token — only
-`/auth/register`, `/auth/login` and the two `/health` routes are anonymous.
+`/auth/register`, `/auth/login`, `/webhooks/stripe` (authenticated by
+`Stripe-Signature` HMAC verification), and the two `/health` routes are anonymous.
 Requests under `/restapi/BillDtos`, `/restapi/expenses`, `/restapi/receipts`,
 `/restapi/receipt-photos`, `/restapi/balances`, and `/restapi/settlements` accept
 an optional `X-Space-Id` header (defaulting to Personal), answer **400** if the
@@ -545,7 +567,9 @@ invisible otherwise — and promotes anything that threw, or answered 5xx, to
 `.../join`) to `/restapi/invites/{token}` in both Serilog's request log and
 `FromLogContext` application events, so raw single-use invite tokens never land
 on stdout or in JSON logs. Space and invite lifecycle logs record numeric IDs
-and counts only — never space names, display names, or emails.
+and counts only — never space names, display names, or emails. Similarly,
+`BillsMinimalApi.Billing` logs Stripe event IDs, event types, and internal user
+IDs only — never emails, Stripe signatures, or raw webhook payloads.
 
 #### Correlation IDs
 
@@ -1240,7 +1264,7 @@ across every shared space the caller belongs to.
 | Method | Route | What it does |
 |---|---|---|
 | `GET` | `/restapi/bank-accounts` | Your accounts by name: `id`, `name`, `kind` (0 chequing, 1 credit card), `hasLayout`, `version` |
-| `POST` | `/restapi/bank-accounts` | Add one; 400 for a name outside 1–60 characters or an unknown kind, 409 for a name you already use (ignoring case) |
+| `POST` | `/restapi/bank-accounts` | Add one; 400 for a name outside 1–60 characters or an unknown kind, **402** (`bank_account_limit`) above Free cap (1), 409 for a name you already use (ignoring case) |
 | `PUT` | `/restapi/bank-accounts/{id}` | Rename it and set its kind; 409 on a stale `version` or a name you already use |
 | `DELETE` | `/restapi/bank-accounts/{id}` | Delete it and its imported rows. The expenses it added and the bills it paid stay; 204 |
 | `POST` | `/restapi/imports/read` | Read a file and sort its rows. Stores nothing; 404 for an account that isn't yours |
@@ -1315,14 +1339,14 @@ amount or file name.
 | Method | Route | What it does |
 |---|---|---|
 | `GET` | `/restapi/spaces` | List the spaces you belong to (Personal first, then shared by name), with members and `version` |
-| `POST` | `/restapi/spaces` | Create a named shared space (`{"name": "..."}`, 1–60 chars); `201` with `SpaceDto` |
+| `POST` | `/restapi/spaces` | Create a named shared space (`{"name": "..."}`, 1–60 chars); `201` with `SpaceDto`, or **402** (`shared_space_limit`) above plan cap |
 | `PUT` | `/restapi/spaces/{id}` | Rename a shared space (`{"name": "...", "version": n}`); `400` on Personal or bad name, `404` for non-member, `409` on stale `version` |
 | `POST` | `/restapi/spaces/{id}/leave` | Leave a shared space (`204`, `400` on Personal, `404` for non-member, `409` if balance ≠ `$0.00` or last member); see guards below |
 | `GET` | `/restapi/spaces/{id}/invites` | List active (unused, uncancelled, unexpired) invites for a shared space; never returns raw tokens |
-| `POST` | `/restapi/spaces/{id}/invites` | Create a single-use 7-day invite link (`201` with raw `token` once); capped at 20 active invites per space (`400`) |
+| `POST` | `/restapi/spaces/{id}/invites` | Create a single-use 7-day invite link (`201` with raw `token` once); capped at 20 active invites (`400`) and space member cap (**402** `space_member_limit`) |
 | `DELETE` | `/restapi/spaces/{id}/invites/{inviteId}` | Cancel an invite (`204`, idempotent) |
 | `GET` | `/restapi/invites/{token}` | Preview an invite (`spaceId`, `spaceName`, `memberCount`, `alreadyMember`); `404` if invalid, used, cancelled or expired |
-| `POST` | `/restapi/invites/{token}/join` | Accept an invite (`spaceId`, `spaceName`, `alreadyMember`); idempotent `200` if already a member, `404` if invalid/used/cancelled/expired |
+| `POST` | `/restapi/invites/{token}/join` | Accept an invite (`spaceId`, `spaceName`, `alreadyMember`); idempotent `200` if already a member, **402** (`space_member_limit` or `shared_space_limit`, leaving invite unused), `404` if invalid/used/cancelled/expired |
 
 - **Leave-space guards & departure cleanup.** `POST /restapi/spaces/{id}/leave`
   acquires `pg_advisory_xact_lock(hashtext('space:{id}'))` (shared with
@@ -1372,9 +1396,45 @@ amount or file name.
   logs only `SpaceId` and `SettlementId` — never member names, emails, notes,
   or amounts.
 
+#### Subscriptions, billing & quotas
+
+Plan definitions (`PlanTier`, `SubscriptionStatus`, `PlanLimits`, `QuotaErrorCodes`) live in `BillsMinimalApi.Contracts/BillingContracts.cs` so the API, Blazor UI, and unit tests share exact limits:
+
+| Limit / capability | Free | Pro (`Active` or `PastDue`) | Quota code (`402`) |
+|---|---|---|---|
+| Receipt scans (UTC month) | 5 | 150 | `receipt_scan_limit` |
+| Photo storage (uploader bytes across member spaces) | 50 MB | 2 GB | `photo_storage_limit` |
+| Shared spaces | 1 | 5 | `shared_space_limit` |
+| Members per shared space | 2 | 10 (if any current member or joiner is Pro) | `space_member_limit` |
+| Bank accounts (CSV import) | 1 | Unlimited | `bank_account_limit` |
+| Reports CSV export (`GET /restapi/BillDtos/export`) | Blocked (`402`) | Included | `csv_export_pro_only` |
+
+- **Structured `402 Payment Required` refusals.** `QuotaResults.Exceeded` returns `ProblemDetails` (`title: "Plan limit reached"`, `status: 402`) with `extensions`: `code`, `upgradeAvailable` (`true` on Free, `false` when already at Pro limits), and optional `limit` / `used`.
+- **Advisory lock DAG (zero deadlocks).** `EntitlementService` serializes per-user quota checks with `pg_advisory_xact_lock(hashtext('user-quota:{userId}'))`. When `POST /restapi/invites/{token}/join` checks both space capacity and the joiner's shared-space cap, locks always follow `space:{spaceId}` → `user-quota:{userId}`. `BillingSyncService` acquires `user-billing:{userId}` independently and never nests it with `space` or `user-quota`.
+- **Scan reservation & compensation.** `POST /restapi/receipts/read` reserves one scan under `user-quota:{userId}` before calling the AI reader and commits immediately (no DB lock held across network I/O). Unconfigured readers (`!reader.IsConfigured`), timeouts, upstream errors, and cancellations refund the reserved count (`GREATEST("ScanCount" - 1, 0)`).
+- **Photo storage pre-check & commit check.** `POST /restapi/expenses/{id}/photos` normalizes images first, checks `SUM(SizeBytes)` before writing objects to storage, then re-checks under `user-quota:{userId}` before committing `ReceiptPhotos` (cleaning up any uploaded objects if a concurrent race pushed the user over cap).
+- **Stripe Checkout, Portal, and Webhooks (`BillingEndpoints`).**
+  - `GET /restapi/billing` returns `BillingOverviewDto` (plan, status, `currentPeriodEnd`, `cancelAtPeriodEnd`, `billingConfigured`, `hasBillingAccount`, `isDemoAccount`, `proMonthlyPriceLabel`, `limits`, and live `usage`).
+  - `POST /restapi/billing/checkout` creates/reuses a Stripe Customer (with idempotency key `bills-customer-{userId}`) and returns a Hosted Checkout URL (`403` for `demo@billsapp.dev`, `409` if already `Active` or `PastDue`, `503` when unconfigured).
+  - `POST /restapi/billing/portal` returns a Stripe Customer Portal URL (`400` if no `StripeCustomerId` yet, `403` for demo account, `503` when unconfigured).
+  - `POST /restapi/billing/checkout/sync` verifies `session.ClientReferenceId == userId` or matching `StripeCustomerId` (`404` otherwise), applies the subscription snapshot, and returns updated `BillingOverviewDto` (`403` for demo account).
+  - `POST /webhooks/stripe` verifies `Stripe-Signature` against `STRIPE_WEBHOOK_SECRET`, enforces a 512 KB (`524,288`-byte) payload cap (`413`), deduplicates events in `ProcessedStripeEvents`, and guards against out-of-order delivery using `LastStripeEventCreated` (plus ignoring `customer.subscription.deleted` for older superseded subscription IDs).
+
+**Stripe billing configuration.**
+
+| Setting / env var | Source | Default / behavior |
+|---|---|---|
+| `STRIPE_SECRET_KEY` | environment variable only — never `appsettings.json` | unset: registers `UnconfiguredBillingGateway` (`503` on Checkout/Portal/Webhook) |
+| `STRIPE_WEBHOOK_SECRET` | environment variable only — never `appsettings.json` | required at startup when `STRIPE_SECRET_KEY` is set |
+| `Billing:ProMonthlyPriceId` (`Billing__ProMonthlyPriceId`) | `appsettings.json` / env var | required at startup when `STRIPE_SECRET_KEY` is set |
+| `Billing:AppBaseUrl` (`Billing__AppBaseUrl`) | `appsettings.json` / env var | `http://localhost:5254` (valid absolute URI required when Stripe is set; HTTPS required outside Development) |
+| `Billing:ProMonthlyPriceLabel` (`Billing__ProMonthlyPriceLabel`) | `appsettings.json` / env var | empty (optional UI display string such as `"$5/month"`) |
+
+`docker-compose.yml` forwards `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `Billing__ProMonthlyPriceId` (falling back to `BILLING_PRO_PRICE_ID`), `Billing__AppBaseUrl` (falling back to `BILLING_APP_BASE_URL`), and `Billing__ProMonthlyPriceLabel` (falling back to `BILLING_PRO_PRICE_LABEL`) from your shell.
+
 #### Migrations
 
-Six migrations bring the ledger, receipts, shared spaces, splits/balances, and object photo storage to the schema:
+Subsequent migrations extend the schema beyond `InitialCreate`, `AddBillPaidDueDateIndex`, and `AddIdentityAndBillOwner`:
 
 - **`AddBillCategory`** adds `Category` and `IsCardPayment` to `Bills`. Every
   bill that already exists becomes `Other`, and none is a card payment.
@@ -1386,6 +1446,10 @@ Six migrations bring the ledger, receipts, shared spaces, splits/balances, and o
   has an expense.
 - **`AddReceiptPhotos`** creates the `ReceiptPhotos` table and touches no
   existing row.
+- **`AddRepeatingBills`** adds `BillSeries`, `SeriesId`, and `ChargedToCard` for
+  repeating bills, autopay, and credit-card-charged bills.
+- **`AddBankImport`** creates `BankAccounts` and `BankRows` for per-user CSV
+  statement reading and deduplicated bank import.
 - **`AddSpaces`** adds `DisplayName` to `AspNetUsers` (backfilled from the email
   local part), creates `Spaces`, `SpaceMembers` and `SpaceInvites`, provisions a
   Personal space for every existing user, and backfills `SpaceId` and
@@ -1400,6 +1464,9 @@ Six migrations bring the ledger, receipts, shared spaces, splits/balances, and o
   `SizeBytes`, creates the `PendingPhotoDeletions` outbox table, and installs
   the `trg_receipt_photos_enqueue_deletion` `AFTER DELETE` trigger on
   `ReceiptPhotos`.
+- **`AddSubscriptionsAndQuotas`** adds `UploadedByUserId` to `ReceiptPhotos`
+  (backfilled for Personal spaces) with index `(UploadedByUserId, SpaceId)`,
+  and creates `UserSubscriptions`, `ReceiptScanUsages`, and `ProcessedStripeEvents`.
 
 The demo seeder runs after the migrations, when there are no bills to backfill,
 so it applies the same rule to the paid bills it creates.
@@ -1428,12 +1495,12 @@ service.
 dotnet test BillsMinimalApi.sln
 ```
 
-1,329 tests across two projects, split by what they need to run:
+1,403 tests across two projects, split by what they need to run:
 
 | Project | Tests | Needs Docker | Covers |
 |---|---|---|---|
-| `../tests/BillsMinimalApi.UnitTests/` | 857 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, receipt image normalization, Gemini/Claude request & reader logic, two-tier escalation & provider setup, photo storage options/keys/stores/outbox backoff, and chart geometry, with no I/O in it |
-| `../tests/BillsMinimalApi.Tests/` | 472 | **yes** | The API end to end, against a real PostgreSQL |
+| `../tests/BillsMinimalApi.UnitTests/` | 902 | no | Arithmetic, parsing, spending rules, space contracts, invite tokens, log redaction, split/balance/settle-up math, receipt image normalization, Gemini/Claude request & reader logic, two-tier escalation & provider setup, photo storage options/keys/stores/outbox backoff, plan limits, billing startup validation, Stripe webhook mapping, and chart geometry, with no I/O in it |
+| `../tests/BillsMinimalApi.Tests/` | 501 | **yes** | The API end to end, against a real PostgreSQL |
 
 The split is about feedback rather than about taxonomy. Everything in the second
 project boots a host and a container, so the fastest it can be is seconds and
@@ -1460,7 +1527,7 @@ rather than a bug, and would otherwise ship.
 
 #### Integration tests
 
-472 tests in `../tests/BillsMinimalApi.Tests/`, running against a
+501 tests in `../tests/BillsMinimalApi.Tests/`, running against a
 throwaway PostgreSQL container. Most of them cover the list endpoint's paging,
 filtering, searching and sorting, and the summary aggregates, because that is
 where the behaviour a caller depends on now lives. The expense routes have their
@@ -1475,8 +1542,11 @@ last-member delete guard, single-use 7-day invite links and atomic join,
 moving non-repeating bills and expenses (with photos) between spaces, shared
 splits and editable payers (including repeating bill split inheritance and
 autopay payers), `GET /restapi/balances`, `POST / DELETE /restapi/settlements`,
-departed-member `409` financial locks, and
-cross-space bank CSV import matching. The rest cover the auth
+departed-member `409` financial locks, cross-space bank CSV import matching,
+and subscriptions/quotas (`BillingEndpointsTests` for `/restapi/billing*`,
+`/webhooks/stripe` signature/size/idempotency/out-of-order rules, and demo `403`,
+plus `BillingQuotaTests` covering every Free/Pro `402` boundary and downgrade
+rule). The rest cover the auth
 rules: registration and login, 401 without a bearer token, and one user getting
 **404** rather than 403 on another user's or non-member space's bill — for GET,
 PUT and DELETE alike, since a 403 on any one of the three would confirm the row

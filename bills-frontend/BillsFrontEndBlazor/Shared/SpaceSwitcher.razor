@@ -116,7 +116,11 @@
                                            disabled="@_busy"
                                            @bind="_newName" />
 
-                                    @if (_createError is not null)
+                                    @if (_createQuota is not null)
+                                    {
+                                        <QuotaNotice Quota="@_createQuota" OnUpgradeClick="CloseCoreAsync" />
+                                    }
+                                    else if (_createError is not null)
                                     {
                                         <p class="space-error mb-0" role="alert">@_createError</p>
                                     }
@@ -183,6 +187,7 @@
     private bool _retrying;
     private string _newName = string.Empty;
     private string? _createError;
+    private QuotaError? _createQuota;
     private bool _wasOpen;
 
     private bool IsSheetVisible => SheetOnly ? Open : _localOpen;
@@ -229,6 +234,7 @@
         _creating = false;
         _newName = string.Empty;
         _createError = null;
+        _createQuota = null;
     }
 
     private async Task RetryLoadAsync()
@@ -283,6 +289,7 @@
         _creating = true;
         _newName = string.Empty;
         _createError = null;
+        _createQuota = null;
     }
 
     private void CancelCreate()
@@ -290,6 +297,7 @@
         _creating = false;
         _newName = string.Empty;
         _createError = null;
+        _createQuota = null;
     }
 
     private async Task CreateSpaceAsync()
@@ -303,18 +311,29 @@
         if (trimmed.Length == 0 || trimmed.Length > SpaceLimits.MaxNameLength)
         {
             _createError = SpaceMessages.BadName;
+            _createQuota = null;
             return;
         }
 
         _busy = true;
         _createError = null;
+        _createQuota = null;
 
         try
         {
             var result = await SpaceService.CreateSpaceAsync(trimmed);
             if (!result.Success || result.Value is null)
             {
-                _createError = result.ToMessage("Could not create the space. Is the API running?");
+                if (result.Quota is { } quota)
+                {
+                    _createQuota = quota;
+                    _createError = null;
+                }
+                else
+                {
+                    _createError = result.ToMessage("Could not create the space. Is the API running?");
+                }
+
                 return;
             }
 

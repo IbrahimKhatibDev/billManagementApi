@@ -77,6 +77,10 @@ namespace BillsFrontEndBlazor.Pages
         /// <summary>What was read from <see cref="_formPhotos"/>.</summary>
         private ReceiptReading? _formReading;
 
+        private QuotaError? _formQuotaError;
+        private string? _formQuotaLead;
+        private bool _formExpenseSavedWithoutPhotos;
+
         /// <summary>Scanned receipts whose expense was saved but whose photos
         /// were not stored, kept until they are or until they are discarded.</summary>
         private readonly List<PendingUpload> _pendingUploads = new();
@@ -90,7 +94,10 @@ namespace BillsFrontEndBlazor.Pages
             long ExpenseId,
             string Merchant,
             IReadOnlyList<ScannedPhoto> Photos,
-            long? SpaceId);
+            long? SpaceId,
+            QuotaError? Quota = null);
+
+        private sealed record PhotoStoreOutcome(bool Stored, QuotaError? Quota);
 
         private IReadOnlyList<SpaceMemberDto> ActiveMembers =>
             SpaceState.Active?.Members ?? (IReadOnlyList<SpaceMemberDto>)Array.Empty<SpaceMemberDto>();
@@ -476,6 +483,9 @@ namespace BillsFrontEndBlazor.Pages
             _formFromBill = false;
             _formPhotos = null;
             _formReading = null;
+            _formQuotaError = null;
+            _formQuotaLead = null;
+            _formExpenseSavedWithoutPhotos = false;
         }
 
         // -- Importing ----------------------------------------------------------------
@@ -548,29 +558,42 @@ namespace BillsFrontEndBlazor.Pages
             _formFromBill = false;
             _formPhotos = scan.Photos;
             _formReading = reading;
+            _formQuotaError = null;
+            _formQuotaLead = null;
+            _formExpenseSavedWithoutPhotos = false;
         }
 
         /// <summary>
         /// Stores a scanned receipt's photos on the expense just created from
-        /// it. On failure the expense stays and the photos stay in memory, in
-        /// a notice with Try again. Returns whether they were stored.
+        /// it. On non-quota failure the expense stays and the photos stay in
+        /// memory, in a notice with Try again. Returns whether they were stored
+        /// and any 402 quota refusal.
         /// </summary>
-        private async Task<bool> StorePhotosAsync(long? expenseId, string merchant, IReadOnlyList<ScannedPhoto> photos)
+        private async Task<PhotoStoreOutcome> TryStorePhotosAsync(
+            long? expenseId,
+            string merchant,
+            IReadOnlyList<ScannedPhoto> photos,
+            long? spaceId = null)
         {
             if (expenseId is { } id)
             {
-                var result = await Expenses.UploadPhotosAsync(id, photos);
+                var result = await Expenses.UploadPhotosAsync(id, photos, spaceId);
 
                 if (result.Success)
                 {
-                    return true;
+                    return new PhotoStoreOutcome(true, null);
                 }
 
-                _pendingUploads.Add(new PendingUpload(id, merchant, photos, SpaceState.ActiveSpaceId));
+                if (result.Quota is { } quota)
+                {
+                    return new PhotoStoreOutcome(false, quota);
+                }
+
+                _pendingUploads.Add(new PendingUpload(id, merchant, photos, spaceId ?? SpaceState.ActiveSpaceId));
             }
 
             Toasts.ShowError("Saved, but the photos couldn't be stored");
-            return false;
+            return new PhotoStoreOutcome(false, null);
         }
 
         /// <summary>The upload only: the expense is already saved.</summary>
@@ -585,7 +608,7 @@ namespace BillsFrontEndBlazor.Pages
 
             try
             {
-                var result = await Expenses.UploadPhotosAsync(pending.ExpenseId, pending.Photos);
+                var result = await Expenses.UploadPhotosAsync(pending.ExpenseId, pending.Photos, pending.SpaceId);
 
                 if (result.Success)
                 {
@@ -598,6 +621,14 @@ namespace BillsFrontEndBlazor.Pages
                     // Deleted since. There is nothing left to put them on.
                     _pendingUploads.Remove(pending);
                     Toasts.ShowError("That expense no longer exists, so its photos were dropped.");
+                }
+                else if (result.Quota is { } quota)
+                {
+                    var index = _pendingUploads.IndexOf(pending);
+                    if (index >= 0)
+                    {
+                        _pendingUploads[index] = pending with { Quota = quota };
+                    }
                 }
                 else
                 {
@@ -630,6 +661,8 @@ namespace BillsFrontEndBlazor.Pages
                 if (result.Success || result.IsNotFound)
                 {
                     form.PhotoIds = form.PhotoIds.Where(id => id != photoId).ToArray();
+                    _formQuotaError = null;
+                    _formQuotaLead = null;
 
                     // The row behind the form, so its receipt icon is right
                     // without a reload. Deleting a photo does not touch the
@@ -661,9 +694,29 @@ namespace BillsFrontEndBlazor.Pages
             _formIsNew = false;
             _formPhotos = null;
             _formReading = null;
+            _formQuotaError = null;
+            _formQuotaLead = null;
+            _formExpenseSavedWithoutPhotos = false;
 
             // A bill's expense follows the bill: the form offers its date only.
             _formFromBill = expense.IsFromBill;
+        }
+
+        private void CancelForm()
+        {
+            if (_formExpenseSavedWithoutPhotos
+                && _form is { Id: > 0 } saved
+                && _formPhotos is { Count: > 0 } pendingPhotos)
+            {
+                _pendingUploads.Add(new PendingUpload(
+                    saved.Id,
+                    saved.Merchant,
+                    pendingPhotos,
+                    SpaceState.ActiveSpaceId,
+                    _formQuotaError));
+            }
+
+            CloseForm();
         }
 
         private void CloseForm()
@@ -672,6 +725,9 @@ namespace BillsFrontEndBlazor.Pages
             _formFromBill = false;
             _formPhotos = null;
             _formReading = null;
+            _formQuotaError = null;
+            _formQuotaLead = null;
+            _formExpenseSavedWithoutPhotos = false;
             _isSaving = false;
         }
 
@@ -683,12 +739,16 @@ namespace BillsFrontEndBlazor.Pages
             }
 
             _isSaving = true;
+            _formQuotaError = null;
+            _formQuotaLead = null;
 
             try
             {
                 var fromBill = _formFromBill;
+                var wasNew = _formIsNew;
+                var hadPendingPhotos = _formPhotos is { Count: > 0 } && (wasNew || _formExpenseSavedWithoutPhotos);
 
-                var result = _formIsNew
+                var result = wasNew
                     ? await Expenses.CreateAsync(form)
                     : fromBill
                         ? await Expenses.ChangeDateAsync(form)
@@ -696,13 +756,13 @@ namespace BillsFrontEndBlazor.Pages
 
                 if (result.Success)
                 {
-                    var movedSpace = !_formIsNew && !fromBill
+                    var movedSpace = !wasNew && !fromBill
                         && form.TargetSpaceId is { } targetId
                         && targetId != SpaceState.ActiveSpaceId
                         ? SpaceState.Spaces.FirstOrDefault(s => s.Id == targetId)
                         : null;
 
-                    if (movedSpace is not null)
+                    if (movedSpace is not null && !hadPendingPhotos)
                     {
                         Toasts.ShowSuccess($"Moved to {movedSpace.Name}");
                         CloseForm();
@@ -712,7 +772,7 @@ namespace BillsFrontEndBlazor.Pages
 
                     // An expense saved into another month would vanish from the
                     // page: follow it there, and say so.
-                    var movedTo = MonthToFollow(form);
+                    var movedTo = movedSpace is null ? MonthToFollow(form) : null;
 
                     if (movedTo is { } month)
                     {
@@ -722,20 +782,65 @@ namespace BillsFrontEndBlazor.Pages
                     var monthName = movedTo?.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
 
                     // Save, then upload: the photos need the expense's id. If
-                    // they cannot be stored the expense is kept — it exists
-                    // once — and StorePhotosAsync has said so in place of the
-                    // toast below.
-                    var photosStored = !_formIsNew
-                        || _formPhotos is not { Count: > 0 } photos
-                        || await StorePhotosAsync(result.CreatedId, form.Merchant, photos);
+                    // photo storage hits the plan cap (402), keep the saved
+                    // expense in edit mode so the inline quota notice and
+                    // Upgrade to Pro link stay visible inside the form; on
+                    // transient upload failure, fall back to the page's retry
+                    // notice.
+                    var photosStored = true;
+                    if (hadPendingPhotos && _formPhotos is { Count: > 0 } photos)
+                    {
+                        var targetExpenseId = wasNew ? result.CreatedId : form.Id;
+                        var uploadSpaceId = movedSpace?.Id;
+                        var outcome = await TryStorePhotosAsync(targetExpenseId, form.Merchant, photos, uploadSpaceId);
+                        photosStored = outcome.Stored;
+
+                        if (!outcome.Stored && outcome.Quota is { } photoQuota)
+                        {
+                            if (movedSpace is null && targetExpenseId is { } savedId)
+                            {
+                                var fresh = await Expenses.GetExpenseAsync(savedId);
+                                if (fresh is not null)
+                                {
+                                    _form = fresh;
+                                    _formIsNew = false;
+                                    _formExpenseSavedWithoutPhotos = true;
+                                    _formQuotaError = photoQuota;
+                                    _formQuotaLead = "Expense saved, but its photos couldn't be stored.";
+                                    await LoadAsync();
+                                    return;
+                                }
+                            }
+
+                            if (targetExpenseId is { } pendingId)
+                            {
+                                _pendingUploads.Add(new PendingUpload(
+                                    pendingId,
+                                    form.Merchant,
+                                    photos,
+                                    uploadSpaceId ?? SpaceState.ActiveSpaceId,
+                                    photoQuota));
+                            }
+                            else
+                            {
+                                Toasts.ShowError(photoQuota.Message);
+                            }
+
+                            CloseForm();
+                            await LoadAsync();
+                            return;
+                        }
+                    }
 
                     if (photosStored)
                     {
-                        Toasts.ShowSuccess(_formIsNew
-                            ? monthName is null ? $"Added {form.Merchant}" : $"Added {form.Merchant} to {monthName}"
-                            : fromBill
-                                ? monthName is null ? "Date changed" : $"Date changed — now in {monthName}"
-                                : monthName is null ? "Expense updated" : $"Expense moved to {monthName}");
+                        Toasts.ShowSuccess(movedSpace is not null
+                            ? $"Moved to {movedSpace.Name}"
+                            : wasNew
+                                ? monthName is null ? $"Added {form.Merchant}" : $"Added {form.Merchant} to {monthName}"
+                                : fromBill
+                                    ? monthName is null ? "Date changed" : $"Date changed — now in {monthName}"
+                                    : monthName is null ? "Expense updated" : $"Expense moved to {monthName}");
                     }
 
                     CloseForm();
@@ -743,13 +848,19 @@ namespace BillsFrontEndBlazor.Pages
                     return;
                 }
 
-                Toasts.ShowError(result.ToMessage(_formIsNew ? "add" : "save"));
+                if (result.Quota is { } writeQuota)
+                {
+                    _formQuotaError = writeQuota;
+                    return;
+                }
+
+                Toasts.ShowError(result.ToMessage(wasNew ? "add" : "save"));
 
                 // Someone else changed it: show what it is now, so the next save
                 // is made against the current version rather than failing again.
-                if (result.IsConflict && !_formIsNew && await Expenses.GetExpenseAsync(form.Id) is { } fresh)
+                if (result.IsConflict && !wasNew && await Expenses.GetExpenseAsync(form.Id) is { } freshExpense)
                 {
-                    _form = fresh;
+                    _form = freshExpense;
                 }
 
                 if (result.IsNotFound)

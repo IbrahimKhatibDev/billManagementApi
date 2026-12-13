@@ -1,11 +1,11 @@
 # Bills Manager — Blazor Server
 
 A bill tracking UI built with **Blazor Server** over an **ASP.NET Core Minimal
-API**. Four pages — an overview that opens on what you owe, a grouped bills list
-you edit in place, a spending ledger, and a reports page with CSV export —
-behind a collapsible sidebar with a space switcher, and behind a sign-in page:
-every user starts with a Personal space and can create or join named shared
-spaces.
+API**. Five pages — an overview that opens on what you owe, a grouped bills list
+you edit in place, a spending ledger, a reports page with Pro CSV export, and a
+billing & usage page — behind a collapsible sidebar with a space switcher, and
+behind a sign-in page: every user starts with a Personal space and can create or
+join named shared spaces.
 
 **Zero external dependencies at runtime.** Bootstrap 5.3 and the Phosphor icon
 font are vendored under `wwwroot/css/`, so the project carries no NuGet
@@ -248,6 +248,43 @@ render "nothing at this address" without ever asking the server.
   balance UI.
 - **Display names** — optional at `/Account/Register` and editable from the
   sidebar account button (`MainLayout` / `NavMenu`).
+
+### 💳 Billing & plan limits (`/billing`)
+
+- **Sidebar link (`NavMenu`)** — **Billing** link with a `Pro` pill badge when
+  `SpaceState.Me?.Plan == PlanTier.Pro` (hidden cleanly when collapsed to the
+  desktop icon rail).
+- **Billing & usage page (`Pages/Billing.razor*`)** — phone-first (`390px` base,
+  safe at `320px`, 2-column plan comparison grid at `min-width: 640px`):
+  - Handles Stripe Hosted Checkout return (`?checkout=success&session_id=...`
+    synced once inside `OnAfterRenderAsync` via `BillingService.SyncCheckoutAsync`
+    and `SpaceState.RefreshMeAsync()`, replacing the URL back to `/billing`),
+    `?checkout=cancel`, and `?upgrade=...` contextual banners highlighting Pro.
+  - **Current plan** card showing Free/Pro status, renewal or cancel-at-period-end
+    dates, past-due warnings, `Upgrade to Pro` (disabled with clear copy on the
+    shared demo account or when Stripe is unconfigured), and `Manage billing` /
+    `Billing history` Customer Portal actions.
+  - **Usage this month** card showing live bars for Receipt scans (with UTC
+    monthly reset note), Photo storage, Shared spaces, and Bank accounts (or
+    `X · Unlimited` on Pro), capped at 100% with warning state if over limit
+    after a downgrade.
+  - **Compare plans** card listing exact Free vs Pro entitlements.
+- **Inline quota (`402`) upgrade touchpoints** — `QuotaError` parses `402`
+  `ProblemDetails` across `BillService`, `ExpenseService`, `SpaceService`, and
+  `ImportService`, and `QuotaNotice` surfaces the server message with a direct
+  **Upgrade to Pro** link (`/billing?upgrade=...` when `UpgradeAvailable` is
+  true) inline across:
+  - `Reports.razor`: shows `Export CSV · Pro` linking to
+    `/billing?upgrade=csv_export` when Free (subscribed to `SpaceState.OnChanged`
+    so it updates immediately once `SpaceState.Me` loads), while `/reports/bills.csv`
+    also redirects `402` responses to `/billing?upgrade=csv_export`.
+  - `ReceiptScanSheet.razor` (monthly scan cap `receipt_scan_limit`).
+  - `ExpenseForm.razor` & `Spending.razor`'s `.upload-notice` (photo storage cap
+    `photo_storage_limit` without duplicating the saved expense).
+  - `SpaceSwitcher.razor` (shared space cap `shared_space_limit`).
+  - `ManageSpaceSheet.razor` (space member cap `space_member_limit`).
+  - `Join.razor` (`space_member_limit` and `shared_space_limit`).
+  - `ImportSheet.razor` (bank account cap `bank_account_limit`).
 
 ### 🖥️ Overview (`/`)
 
@@ -666,8 +703,9 @@ PUT, and DELETE. See the [API README](../../BillsMinimalApi/README.md).
 `BillService`, `ExpenseService`, and `BalanceService` forward the active space
 from `SpaceState.ActiveSpaceId` via the `X-Space-Id` header (or `?spaceId=` on
 the HTTP proxy endpoints `/reports/bills.csv` and `/receipt-photo/{id}`);
-`SpaceService` calls the user-scoped `/auth/me`, `/restapi/spaces`, and
-`/restapi/invites` routes without `X-Space-Id`. Data is
+`SpaceService`, `ImportService`, and `BillingService` call user-scoped routes
+(`/auth/me`, `/restapi/spaces`, `/restapi/invites`, `/restapi/bank-accounts`,
+`/restapi/imports`, `/restapi/billing`) without `X-Space-Id`. Data is
 scoped server-side by an EF Core global query filter, so asking for a space you
 do not belong to or an item in another space comes back **404**, which
 `BillService` already handles as "it's gone".
@@ -678,10 +716,14 @@ which the API returns when the concurrency token is stale), "bad input" (400),
 "it's gone" (404), and "the API is unreachable". A 409 or 404 also triggers a
 refresh, because whatever is on screen is now wrong.
 
-Receipts go through `ExpenseService` too: `ReadReceiptAsync` returns a
-`ReceiptReadResult` whose message for a **429** is "Too many receipts read in the
-last hour — try again later.", and `UploadPhotosAsync` and `DeletePhotoAsync`
-return the same `ExpenseWriteResult` as every other write.
+`BillService.GetExportInRangeAsync`, `ExpenseService`, `SpaceService`, and
+`ImportService` also parse HTTP `402 Payment Required` payloads via
+`QuotaError.TryReadAsync` so quota-gated flows render inline upgrade prompts
+instead of generic error toasts. Receipts go through `ExpenseService` too:
+`ReadReceiptAsync` returns a `ReceiptReadResult` handling both `402` (monthly
+scan quota) and `429` ("Too many receipts read in the last hour — try again
+later."), and `UploadPhotosAsync` and `DeletePhotoAsync` return
+`ExpenseWriteResult` (carrying `QuotaError? Quota` on `402`).
 
 ## 🧩 Tech stack
 
@@ -767,7 +809,12 @@ pages. Toasts dismiss themselves after four seconds.
       picker that keeps it out of the ledger
 - [x] Reports — headline figures, the typical bill, size bands, paid rate by
       month, and who you owe
-- [x] CSV export of the selected report range
+- [x] CSV export of the selected report range (Pro-only, with `Export CSV · Pro`
+      and `/reports/bills.csv` redirecting Free accounts to `/billing?upgrade=csv_export`)
+- [x] Billing & Usage (`/billing`) — Free vs Pro comparison, live monthly usage
+      meters, Stripe Hosted Checkout + Customer Portal, and inline `402` quota
+      upgrade prompts across receipt scanning, photo uploads, shared spaces,
+      space invites/joins, and bank accounts
 - [x] Light and dark, chosen at the top of every page and applied before first
       paint
 - [x] Counting animation on the Overview figure, replayed on every refresh

@@ -7,16 +7,24 @@ using BillsMinimalApi.Contracts;
 namespace BillsFrontEndBlazor.Services
 {
     /// <summary>Outcome of one spaces, profile, or invite call.</summary>
-    public sealed record SpaceResult<T>(bool Success, T? Value, HttpStatusCode? Status, string? Message)
+    public sealed record SpaceResult<T>(
+        bool Success,
+        T? Value,
+        HttpStatusCode? Status,
+        string? Message,
+        QuotaError? Quota = null)
     {
         public bool IsNotFound => Status == HttpStatusCode.NotFound;
 
         public bool IsConflict => Status == HttpStatusCode.Conflict;
 
-        public string ToMessage(string fallback) => Message ?? Status switch
+        public bool IsPaymentRequired => Status == HttpStatusCode.PaymentRequired;
+
+        public string ToMessage(string fallback) => Quota?.Message ?? Message ?? Status switch
         {
             HttpStatusCode.Unauthorized => "Your session has expired. Reload the page to sign in again.",
             HttpStatusCode.Conflict => SpaceMessages.Changed,
+            HttpStatusCode.PaymentRequired => "You've reached a plan limit.",
             HttpStatusCode.TooManyRequests => "Too many requests right now — wait a moment and try again.",
             HttpStatusCode.NotFound => "That space or link could not be found.",
             HttpStatusCode.BadRequest => fallback,
@@ -183,6 +191,12 @@ namespace BillsFrontEndBlazor.Services
 
                 if (!response.IsSuccessStatusCode)
                 {
+                    if (response.StatusCode == HttpStatusCode.PaymentRequired)
+                    {
+                        var quota = await QuotaError.TryReadAsync(response, ct);
+                        return new SpaceResult<T>(false, default, response.StatusCode, quota?.Message, quota);
+                    }
+
                     var body = await response.Content.ReadAsStringAsync(ct);
                     return new SpaceResult<T>(false, default, response.StatusCode, ExtractErrorMessage(body));
                 }

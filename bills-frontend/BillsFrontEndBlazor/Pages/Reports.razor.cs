@@ -82,6 +82,7 @@ namespace BillsFrontEndBlazor.Pages
         {
             BillEventService.OnBillsChanged += OnBillsChanged;
             SpaceState.OnSpaceChanged += OnSpaceChangedAsync;
+            SpaceState.OnChanged += OnSpaceStateChanged;
             await LoadBillsAsync();
         }
 
@@ -90,6 +91,23 @@ namespace BillsFrontEndBlazor.Pages
             _disposed = true;
             BillEventService.OnBillsChanged -= OnBillsChanged;
             SpaceState.OnSpaceChanged -= OnSpaceChangedAsync;
+            SpaceState.OnChanged -= OnSpaceStateChanged;
+        }
+
+        private void OnSpaceStateChanged()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _ = InvokeAsync(() =>
+            {
+                if (!_disposed)
+                {
+                    StateHasChanged();
+                }
+            });
         }
 
         private Task OnSpaceChangedAsync()

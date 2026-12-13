@@ -115,10 +115,34 @@
     padding: .6rem .75rem;
 }
 
+.upload-notice.has-quota {
+    border-color: var(--accent);
+}
+
 .upload-text {
     flex: 1 1 12rem;
     min-width: 0;
     overflow-wrap: anywhere;
+}
+
+.upload-quota-detail {
+    color: var(--muted);
+    display: block;
+    font-size: .85rem;
+    margin-top: .2rem;
+}
+
+.quota-upgrade-link {
+    border-color: var(--accent);
+    color: var(--accent-text);
+    font-weight: 500;
+    text-decoration: none;
+}
+
+.quota-upgrade-link:hover,
+.quota-upgrade-link:focus-visible {
+    background: var(--sunken);
+    color: var(--accent-text);
 }
 
 .search {

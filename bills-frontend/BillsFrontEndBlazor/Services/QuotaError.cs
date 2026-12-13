@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using BillsMinimalApi.Contracts;
 
 namespace BillsFrontEndBlazor.Services;
 
@@ -14,6 +15,24 @@ public sealed record QuotaError(
     long? Limit,
     long? Used)
 {
+    public string BillingHref => UpgradeSlug switch
+    {
+        { Length: > 0 } slug => $"billing?upgrade={Uri.EscapeDataString(slug)}",
+        _ => "billing",
+    };
+
+    private string? UpgradeSlug => Code switch
+    {
+        QuotaErrorCodes.CsvExportProOnly => "csv_export",
+        QuotaErrorCodes.ReceiptScanLimit => "receipt_scans",
+        QuotaErrorCodes.PhotoStorageLimit => "photo_storage",
+        QuotaErrorCodes.SharedSpaceLimit => "shared_spaces",
+        QuotaErrorCodes.SpaceMemberLimit => "space_members",
+        QuotaErrorCodes.BankAccountLimit => "bank_accounts",
+        _ when !string.IsNullOrWhiteSpace(Code) => Code,
+        _ => null,
+    };
+
     public static async Task<QuotaError?> TryReadAsync(
         HttpResponseMessage response,
         CancellationToken ct = default)
@@ -29,6 +48,10 @@ public sealed record QuotaError(
             body = (await response.Content.ReadAsStringAsync(ct)).Trim();
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or ObjectDisposedException)
+        {
+            return null;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return null;
         }
